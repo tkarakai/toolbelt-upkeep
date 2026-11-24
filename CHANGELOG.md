@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Apple silicon only, like the Toolbelt app: there is no Intel (darwin-x64) package anymore.
 
 ## 0.7.0 — 2026-12-07
 - ToolBelt's menu bar popover (ToolBelt 0.20.0 or newer, now required) lists what Upkeep has for
