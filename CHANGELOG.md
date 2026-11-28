@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.4.0 — 2026-11-28
 - Requires ToolBelt 0.10.0 or newer (plugin protocol 3).
 - AI agents can now act on Upkeep through ToolBelt, as you would: check, scan, watch, update,
   skip, pin, change settings and add recipes, each in screens and dialogs of their own that never
