@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.5.0 — 2026-11-29
 - Requires ToolBelt 0.11.0 or newer.
 - When an AI agent asks to update, roll back or cancel, ToolBelt's approval now shows what Upkeep
   says it would do before you allow it: the item, from and to which version (as of the last
