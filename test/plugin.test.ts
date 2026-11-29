@@ -96,6 +96,10 @@ test("declarations: every action and form, with honest effects; none is a built-
 	for (const id of ["update", "update-app", "update-major", "update-auth", "update-own", "update-open", "update-many", "update-safe", "update-now", "rollback", "terminal"]) expect(effect(id)).toBe("external");
 	for (const id of ["remove", "remove-many"]) expect(effect(id)).toBe("destructive");
 	for (const id of ["review", "notes", "review-safe", "settings", "history", "log", "add-recipe", "run-dismiss"]) expect(effect(id)).toBe("view");
+	// Labels that say "update" on a view say it opens; a batch says what it leaves out.
+	for (const id of ["review", "review-safe"]) expect(ACTIONS[id].describe).toStartWith("Opens");
+	expect(ACTIONS["update-many"].describe).toContain("the rest are left out");
+	expect(ACTIONS["update-now"].describe).toContain("Open opens its own updater");
 	// Only the person runs a recipe review or hands an update to their Terminal.
 	for (const id of ["terminal", "review-recipe", "recipe-approve"]) expect(ACTIONS[id].agent).toBe(false);
 	expect(FORMS).toEqual({ settings: { effect: "write" }, item: { effect: "write" }, recipe: { effect: "view" } });
