@@ -34,7 +34,9 @@ Every action id the trees and toasts use, and every form, is declared in `ACTION
 before an agent's change as the effect requires. Updates, rollbacks, cancellations and
 **Run in Terminal** are `external`; Stop watching (`remove`, `remove-many`) is `destructive`;
 checks, scans, watching, skips, pins, settings and recipe saves are `write`; dialogs and
-navigation are `view`. **Run in Terminal** and the recipe review (`review-recipe`,
+navigation are `view`; a `view` whose label says update (Review & update…, Review them first…)
+says in its `describe` that it only opens a dialog, and `update-many` that it leaves out rows
+that need their own Update. **Run in Terminal** and the recipe review (`review-recipe`,
 `recipe-approve`) are `agent: false`. Automatic updates are switched on by the confirmed
 `auto-updates-on` action, not a form field, so an agent's request always asks. The row's
 `update*` id names its confirmation (`updateActionFor`); the handler refuses any id other than
