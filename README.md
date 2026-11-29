@@ -57,17 +57,23 @@ The public `@toolbelt/sdk` dependency is pinned in `package.json` and `bun.lock`
 source checkout is required. The host provides the Bun runtime; the build bundles JavaScript
 dependencies. Toolbelt does not build this source or install dependencies at runtime.
 
-Open a built archive in **Toolbelt Plugin Tester**, enter its publisher repository and approve
-execution. Use an isolated tester profile and temporary HOME/data, with fake feeds, scratch
-recipes and throwaway repositories. Check every screen and quick view, dialogs, keyboard
-shortcuts, themes, narrow layouts, zoom and lifecycle diagnostics. Never exercise updates
-against installed software or the person's working repositories.
+Open a built archive in ToolBelt's plugin development mode (Settings → Plugins → Plugin
+development, or the browser preview) in a **sandboxed** profile, enter its publisher repository
+and approve execution. In sandbox mode (`TOOLBELT_SANDBOX=1`) Upkeep touches nothing real: every
+screen says "Sandbox: fake software"; scans, checks, updates and rollbacks use fake Homebrew,
+Sparkle, Node.js, Bun and npm software saved in `<data>/sandbox/world.json` (with updates,
+a major upgrade, an app that updates itself and up-to-date items); custom recipes run only in
+`<data>/sandbox/scratch`, confined by macOS `sandbox-exec` (no network, no writes elsewhere, only
+programs from `/bin` and `/usr/bin`); every other command is refused and the network is off. Delete
+`<data>/sandbox/` (or use **Reset data…**) to start the fakes over. Check every screen and quick
+view, dialogs, keyboard shortcuts, themes, narrow layouts, zoom and lifecycle diagnostics. Never
+exercise updates against installed software or the person's working repositories.
 
 The test suite covers provider/version policy, engine safety and persistence, migration,
 and execution of actual archives outside this checkout without ambient `node_modules`
 (including protocol 3 results, agent instances and per-instance dialogs). `test/plugin.test.ts`
 runs the plugin under the SDK's `fakeHost`, which rejects undeclared action and form ids, with a
-fake provider whose updates write scratch files.
+fake provider whose updates write scratch files; `test/sandbox.test.ts` covers sandbox mode.
 For changes, add coverage where behavior is owned: providers in `providers/`, orchestration
 in `lib/engine.ts`, UI definitions and action/form declarations in `ui.ts`, events in `plugin.ts`,
 and packaging in `scripts/`.

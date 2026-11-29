@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { sandboxed, sandboxRun } from "./sandbox";
 
 export const home = homedir();
 export const tilde = (p: string) => (p.startsWith(home) ? "~" + p.slice(home.length) : p);
@@ -25,6 +26,8 @@ const EXTRA = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", `${h
 /** Read the login shell's PATH once (with a timeout), plus the usual tool folders. */
 export async function initPath(): Promise<string> {
 	if (loginPath !== null) return loginPath;
+	// Sandbox mode starts no login shell and finds no tools: fake providers need none.
+	if (sandboxed()) return (loginPath = "/usr/bin:/bin");
 	const shell = process.env.SHELL || "/bin/zsh";
 	let fromShell = "";
 	try {
@@ -81,7 +84,12 @@ export function baseEnv(extra: Record<string, string | undefined> = {}): Record<
 	return env;
 }
 
-export async function run(argv: string[], opts: RunOptions = {}): Promise<Result> {
+/** Runs a command; in sandbox mode only what `lib/sandbox.ts` allows, and nothing real. */
+export function run(argv: string[], opts: RunOptions = {}): Promise<Result> {
+	return sandboxed() ? sandboxRun(argv, opts, spawn) : spawn(argv, opts);
+}
+
+async function spawn(argv: string[], opts: RunOptions = {}): Promise<Result> {
 	const proc = Bun.spawn(argv, { cwd: opts.cwd, env: (opts.env ?? baseEnv()) as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 	let timedOut = false;
 	let cancelled = false;

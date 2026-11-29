@@ -52,7 +52,7 @@ for provider/runtime/package changes, run the full checks and exercise the actua
 Provider behavior belongs in `providers/` and provider tests; shared safety/scheduling in
 `lib/engine.ts`; UI definitions and action/form declarations in `ui.ts`; event handling in
 `plugin.ts`. Declare every new action id with an honest effect and test it under `fakeHost`. Preserve package tests
-that execute without a sibling checkout or ambient dependencies. Use Plugin Tester for screen,
+that execute without a sibling checkout or ambient dependencies. Use ToolBelt's plugin development mode in a sandboxed profile (`TOOLBELT_SANDBOX=1`, see README) for screen,
 quick-view, dialog, keyboard, theme, narrow-layout and lifecycle checks with fake resources.
 
 Follow [docs/releases.md](docs/releases.md). Merging a validated release PR authorizes CI publication; ordinary feature merges never publish. Preserve immutable versions and native checks. Never copy this checkout into an installed application profile.
