@@ -44,6 +44,24 @@ the one `offeredUpdate` gives the row now. Handlers return started run and job i
 result's `data` (`{ run, jobs }` or `{ run, job }`), the added recipe's id with whether it was
 reviewed, and the ids a batch left out.
 
+Approval previews (`preview.ts`, `onPreview`): every update id, `update-many`, `update-safe`,
+`update-now`, `rollback` and the cancels (`cancel`, `run-cancel`, `cancel-dialog-job`) are
+declared `preview: true` (`PREVIEWED`). Before the person allows an agent's run, Upkeep describes
+it in light Markdown: the item, installed → target version as of the last check (and that the
+latest check failed, when it did), and the exact commands the job would run (`commandLine`:
+environment, then the arguments as typed) as a code list, with the plan's warnings, password,
+app-quit and handoff notes; for Sparkle and Go it says Upkeep only opens the app's updater or the
+download page. Batches list which items update together, with their commands, and which are left
+out and why (`reviewReason`); cancels say what stops where it is and what won't start. Marks: a
+`change` on the row's `installed` cell (from installed to the target or rollback version), on the
+`bulk-in` list items when *Review them first…* is open, and on a queued job leaving the queue.
+Describing is pure: plans come from the providers' plan step with a context whose commands and
+network reads throw (`PURE`), nothing is saved or queued, and in probe mode there's no preview.
+It declines with a reason (`{ unavailable }`) for an unknown item, a row that offers a different
+or no update, no known newer version, a plan that can't be computed (an unreviewed recipe), nothing
+to roll back to, or finished work. Text stays within `PREVIEW_LIMITS` (long lists end "…and n more")
+and at most 50 marks.
+
 Events carry their `origin`. An agent's are handled like the person's, recorded with `by:
 "agent"` (Activity's "An agent"), and never mark a custom recipe reviewed: such a recipe isn't
 checked or run (`runnable`) until the person opens **Review its commands…** and allows it. A
@@ -78,6 +96,7 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | --- | --- |
 | `index.ts` | Runs the plugin definition with the SDK's data folder |
 | `plugin.ts` | SDK lifecycle, surfaces, per-instance dialogs, event dispatch and review/confirmation flows |
+| `preview.ts` | Approval previews: what an agent's update, rollback or cancel would run, without running anything |
 | `ui.ts` | Action and form declarations, declarative screens, tables, dialogs, quick view and action shortcuts |
 | `lib/engine.ts` | Queue, runs and summaries, scan comparison, scheduling, safety policy, update/check/rollback orchestration and audit |
 | `lib/store.ts` | Managed JSON files, audit rotation and per-job logs |
@@ -157,7 +176,8 @@ boundaries, provider parsing, Sparkle builds/notes, queue/cancel/persistence, mi
 safe shutdown and inert probe behavior. Package tests unpack real archives outside the source
 checkout and exercise protocol readiness, validated screens, actions, migration and restart
 without ambient dependencies, plus SDK-applied search/filters, event results, independent agent
-instances and an agent's unreviewed recipe. `test/plugin.test.ts` runs the plugin under the SDK's
+instances, an agent's unreviewed recipe and a declined preview that sends nothing else. `test/plugin.test.ts` runs the plugin under the SDK's
 `fakeHost` (declarations, rendered ids, result data, the update-id check, confirmations,
-per-instance dialogs and toasts) with a fake provider. Visual and keyboard checks use the standalone Plugin Tester with
+per-instance dialogs and toasts, and approval previews through `preview()`: text, marks, declines,
+limits, and that nothing is sent, run or changed while describing) with a fake provider. Visual and keyboard checks use the standalone Plugin Tester with
 its production renderer and isolated profiles.
