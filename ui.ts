@@ -13,7 +13,8 @@ import { show, tilde } from "./lib/exec";
 import type { AuditEntry } from "./lib/store";
 import { KIND_LABEL, POLICY_LABEL, type Candidate, type Item, type Kind, type Note, type Plan } from "./lib/types";
 import { isPrerelease } from "./lib/version";
-import { PROVIDERS, provider } from "./providers";
+import { provider, providers } from "./providers";
+import { SANDBOX_NOTE, sandboxed } from "./lib/sandbox";
 
 export type Review = { itemId: string; target?: string; loading: boolean; plan?: Plan; notes?: Note[]; error?: string; notesError?: string; /** The update started from this dialog. */ jobId?: string };
 export type RecipeDraft = { name: string; version: string; latest: string; update: string; repo: string };
@@ -416,7 +417,7 @@ export function discover(engine: Engine, surface: string, view: View, dialogs: D
 	const byIdentity = new Map<string, Candidate[]>();
 	for (const c of d?.candidates ?? []) byIdentity.set(c.identity, [...(byIdentity.get(c.identity) ?? []), c]);
 	const label = (c: { provider: string }) => provider(c.provider)?.label ?? c.provider;
-	const order = (c: { provider: string }) => PROVIDERS.findIndex((p) => p.id === c.provider);
+	const order = (c: { provider: string }) => providers().findIndex((p) => p.id === c.provider);
 	const added = new Set(diff?.prevAt !== undefined ? diff.added : []);
 	const changed = new Map((diff?.changed ?? []).map((c) => [c.id, c]));
 	const SECTION = { missing: "Watched, not found", new: "New since last scan", unwatched: "Not watched", watching: "Watching", gone: "Gone since last scan" } as const;
@@ -755,6 +756,8 @@ function page(engine: Engine, dialogs: Dialogs, surface: string, view: View, nod
 	// A dialog shows in the instance that opened it, on the screen it was opened on.
 	const d = dialogs.get(view.instance);
 	if (d && d.surface === surface) node.dialog = dialogNode(engine, d, view.instance);
+	// Sandbox mode says so on every screen: nothing here is this Mac's real software.
+	if (sandboxed()) node.summary = [SANDBOX_NOTE, node.summary].filter(Boolean).join(" · ");
 	return node;
 }
 

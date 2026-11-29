@@ -9,6 +9,7 @@ import { PERSON, type Context, type EventInfo, type EventResult, type PluginDefi
 import { Engine, bulkUpdatable, hasUpdate, type By, type Job, type Run } from "./lib/engine";
 import { initPath, quote, run, show, baseEnv } from "./lib/exec";
 import { Store, type Settings } from "./lib/store";
+import { setSandboxRoot } from "./lib/sandbox";
 import { POLICY_LABEL, type Item, type Policy } from "./lib/types";
 import { customCandidate, recipeHash } from "./providers/custom";
 import { provider } from "./providers";
@@ -25,6 +26,7 @@ function started(r: Run | null): EventResult {
 const startedJob = (j: Job | null): EventResult => (j ? { data: { run: j.run, job: j.id } } : started(null));
 
 export function createUpkeep(dir: string) {
+	setSandboxRoot(dir);
 	const store = new Store(dir);
 	let ctx: Context | undefined;
 

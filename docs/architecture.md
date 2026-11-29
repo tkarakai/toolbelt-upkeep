@@ -103,7 +103,8 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | `lib/types.ts` | Items, providers, plans, steps and execution context |
 | `lib/exec.ts` | PATH discovery, direct command execution, streaming, timeouts and cancellation |
 | `lib/version.ts`, `lib/notes.ts` | Version/channel policy and release-note parsing |
-| `providers/` | Discovery, checks, plans, notes, recipes and provider-specific rollback |
+| `providers/` | Discovery, checks, plans, notes, recipes and provider-specific rollback; `sandbox.ts`: sandbox mode's fakes |
+| `lib/sandbox.ts` | Sandbox mode: the fake catalog, the pretend command, recipe confinement, refused commands and no network |
 | `migrate.ts`, `lib/migration.ts` | Managed-data initialization/schema compatibility |
 | `scripts/build.ts` | SDK validation, bundling, archives and release metadata |
 | `test/` | Provider, engine, migration, fake-host plugin and unpacked-package behavior |
@@ -137,6 +138,29 @@ showing marketing version plus build number, so a build-only update retains its 
 An update plan is shown before execution, and the installed version is checked afterwards.
 Provider rollback is an explicit provider operation; it is not a promise to undo all external
 changes or interrupted commands.
+
+## Sandbox mode
+
+ToolBelt sets `TOOLBELT_SANDBOX=1` when it is testing Upkeep (a sandboxed plugin development
+profile, the browser preview, scratch runs). `lib/sandbox.ts` reads it straight from the
+environment (`sandboxed()`), so it needs no newer SDK. Then:
+
+- `providers()` (`providers/index.ts`) returns `SANDBOX_PROVIDERS` (`providers/sandbox.ts`)
+  instead of `PROVIDERS`: fakes with the real ids and labels (Homebrew, Sparkle apps, Node.js,
+  Bun, npm) over a fake catalog (`CATALOG`), saved in `<data>/sandbox/world.json`, plus the real
+  custom-recipe provider. They discover, check, write release notes and plan from that catalog; a
+  Sparkle app's plan is a hand-off, as for real. Items not in the catalog check as blocked.
+- `run()` in `lib/exec.ts` sends every command through `sandboxRun`: the plans' pretend command
+  (`upkeep-sandbox install|open …`) runs in-process, prints progress, can be cancelled and changes
+  only the catalog; a custom recipe (`/bin/zsh -c …`) runs under `/usr/bin/sandbox-exec` in
+  `<data>/sandbox/scratch` (also its HOME and TMPDIR, PATH `/usr/bin:/bin`) with no network, no
+  writes outside it and only programs from `/bin` and `/usr/bin`; anything else (package managers,
+  `pmset`, `codesign`, `osascript`, the login shell) is refused with exit 126 without running.
+  Without `sandbox-exec` recipes don't run. `initPath` starts no login shell.
+- The engine's fetches throw (`noNetwork`), and `index.ts` replaces `fetch` with one that throws.
+- `page()` (`ui.ts`) starts every screen's summary with "Sandbox: fake software".
+
+Everything else (screens, safety rules, approvals, previews, audit, rollback) is the real code.
 
 ## Data and lifecycle
 

@@ -6,7 +6,8 @@ import { askedForPassword, baseEnv, output, run, show } from "./exec";
 import { Store, type AuditEntry, type Discovered, type ScanDiff, type Settings, type Tone } from "./store";
 import { change, compare, policyAllows, type Change } from "./version";
 import type { Candidate, Check, Ctx, Item, Plan, Step } from "./types";
-import { PROVIDERS, provider } from "../providers";
+import { provider, providers } from "../providers";
+import { noNetwork, sandboxed } from "./sandbox";
 import { setProviderSettings } from "../providers/shared";
 import { gitPrecheck } from "../providers/git";
 import { recipeHash } from "../providers/custom";
@@ -373,6 +374,7 @@ export class Engine {
 
 	private async fetchText(j: Job, url: string, headers: Record<string, string> = {}): Promise<string> {
 		this.log(j, `GET ${url}`, "muted");
+		if (sandboxed()) noNetwork(url);
 		const res = await fetch(url, { headers: { "User-Agent": UA, ...headers }, signal: AbortSignal.any([j.abort.signal, AbortSignal.timeout(30_000)]), redirect: "follow" });
 		if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
 		return res.text();
@@ -408,7 +410,7 @@ export class Engine {
 		const candidates: Candidate[] = [];
 		const errors: Record<string, string> = {};
 		await Promise.all(
-			PROVIDERS.filter((p) => p.id !== "custom").map(async (p) => {
+			providers().filter((p) => p.id !== "custom").map(async (p) => {
 				try {
 					if (!(await p.available())) return this.log(j, `${p.label}: not installed`, "muted");
 					const found = await p.discover(ctx);
@@ -503,11 +505,13 @@ export class Engine {
 			run: (argv, opts = {}) => run(argv, { env, ...opts }),
 			output: (argv, opts = {}) => output(argv, { env, ...opts }),
 			json: async (url, init) => {
+				if (sandboxed()) noNetwork(url);
 				const res = await fetch(url, { headers: { "User-Agent": UA, ...init?.headers }, signal: AbortSignal.timeout(30_000) });
 				if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
 				return (await res.json()) as any;
 			},
 			text: async (url) => {
+				if (sandboxed()) noNetwork(url);
 				const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(30_000) });
 				if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
 				return res.text();

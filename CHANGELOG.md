@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Sandbox mode: when ToolBelt tests Upkeep in a sandboxed plugin development profile or the
+  browser preview (`TOOLBELT_SANDBOX=1`), every screen says "Sandbox: fake software", and scans,
+  checks, updates and rollbacks use fake Homebrew, Sparkle, Node.js, Bun and npm software instead
+  of this Mac's. Custom recipes run only in a scratch folder in Upkeep's data, without network
+  access; no other command runs and nothing is downloaded.
 
 ## 0.5.0 — 2026-11-29
 - Requires ToolBelt 0.11.0 or newer.
