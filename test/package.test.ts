@@ -273,5 +273,18 @@ test("views: the SDK applies the person's search and filters, agents read with t
  const saved = JSON.parse(readFileSync(join(data, "items.json"), "utf8")).find((i: any) => i.id === "custom:agent-fixture");
  expect(saved.reviewed).toBeUndefined();
  expect(saved.state.checkedAt).toBeUndefined();
+
+ // Asked to describe updating it, the package declines (it was never checked) and sends
+ // nothing else: a preview changes nothing. (Every message is validated as it arrives.)
+ send({ type: "open", surface: "screen:monitored", instance: "agent:s1:monitored" });
+ await until(() => agentTrees.has("screen:monitored|agent:s1:monitored"));
+ await Bun.sleep(300);
+ const from = messages.length;
+ send({ type: "preview", id: "p1", surface: "screen:monitored", instance: "agent:s1:monitored", name: "update-own", payload: { rowId: "custom:agent-fixture" }, origin: "agent", agent: "Package test" });
+ await until(() => messages.some((m) => m.type === "preview"));
+ const answer = messages.find((m) => m.type === "preview");
+ expect(answer).toMatchObject({ type: "preview", id: "p1", unavailable: "Agent fixture has no update to start now (it's up to date, pinned or the version is skipped)." });
+ await Bun.sleep(100);
+ expect(messages.slice(from).map((m) => m.type)).toEqual(["preview"]);
  await stop();
 });

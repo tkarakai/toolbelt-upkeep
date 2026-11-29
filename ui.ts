@@ -25,23 +25,24 @@ export type Dialogs = Map<string, OpenDialog>;
 export const SCREEN = { updates: "screen:monitored", discover: "screen:discover", activity: "screen:activity", settings: "screen:settings" } as const;
 
 // ── what each action and form does (ToolBelt asks the person before an agent's change) ──
-const RUNS_UPDATE: ActionDeclaration = { effect: "external", describe: "Runs the update's commands: changes software on this Mac" };
-const STOPS_WORK: ActionDeclaration = { effect: "external", describe: "Stops queued and running work; a half-run update command can't be undone" };
+// `preview: true`: Upkeep says what an agent's run would do, with the exact commands (preview.ts).
+const RUNS_UPDATE: ActionDeclaration = { effect: "external", describe: "Runs the update's commands: changes software on this Mac", preview: true };
+const STOPS_WORK: ActionDeclaration = { effect: "external", describe: "Stops queued and running work; a half-run update command can't be undone", preview: true };
 const OPENS: ActionDeclaration = { effect: "view" };
 
 /** Every action id Upkeep's trees and toasts use. */
 export const ACTIONS: Record<string, ActionDeclaration> = {
 	// Updates
 	update: RUNS_UPDATE,
-	"update-app": { effect: "external", describe: "Quits the app if it's running, then updates it" },
-	"update-major": { effect: "external", describe: "Runs a major-version update: changes software on this Mac" },
-	"update-auth": { effect: "external", describe: "Runs an update that asks for the administrator password in a macOS dialog" },
-	"update-own": { effect: "external", describe: "Runs the custom recipe's own update command in a shell" },
-	"update-open": { effect: "external", describe: "Opens the app's own updater" },
-	"update-many": { effect: "external", describe: "Updates the selected rows that can update together (no password, no app to quit, no major version, not your own command); the rest are left out, listed in the result, for their own Update" },
-	"update-safe": { effect: "external", describe: "Updates every item that's ready (no password, no app to quit, no major version)" },
-	"update-now": { effect: "external", describe: "The review dialog's main button: runs the update it shows (for an app that updates itself, Open opens its own updater)" },
-	rollback: { effect: "external", describe: "Runs the provider's commands to go back to the version before the last update" },
+	"update-app": { effect: "external", describe: "Quits the app if it's running, then updates it", preview: true },
+	"update-major": { effect: "external", describe: "Runs a major-version update: changes software on this Mac", preview: true },
+	"update-auth": { effect: "external", describe: "Runs an update that asks for the administrator password in a macOS dialog", preview: true },
+	"update-own": { effect: "external", describe: "Runs the custom recipe's own update command in a shell", preview: true },
+	"update-open": { effect: "external", describe: "Opens the app's own updater", preview: true },
+	"update-many": { effect: "external", describe: "Updates the selected rows that can update together (no password, no app to quit, no major version, not your own command); the rest are left out, listed in the result, for their own Update", preview: true },
+	"update-safe": { effect: "external", describe: "Updates every item that's ready (no password, no app to quit, no major version)", preview: true },
+	"update-now": { effect: "external", describe: "The review dialog's main button: runs the update it shows (for an app that updates itself, Open opens its own updater)", preview: true },
+	rollback: { effect: "external", describe: "Runs the provider's commands to go back to the version before the last update", preview: true },
 	terminal: { effect: "external", agent: false, describe: "Opens Terminal with the update's command, for the person to run" },
 	check: { effect: "write", describe: "Only reads: asks for the newest version and records it" },
 	"check-many": { effect: "write", describe: "Only reads: asks for the newest versions and records them" },

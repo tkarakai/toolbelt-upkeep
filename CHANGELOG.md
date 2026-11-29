@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Requires ToolBelt 0.11.0 or newer.
+- When an AI agent asks to update, roll back or cancel, ToolBelt's approval now shows what Upkeep
+  says it would do before you allow it: the item, from and to which version (as of the last
+  check), and the exact commands it would run, or, for an app that updates itself or Go, that
+  Upkeep only opens its updater or download page. Updating several lists which items update
+  together and which are left out, and why; cancelling says what stops and what won't start.
+  **View details** marks the installed version that changes. Upkeep runs nothing and changes
+  nothing to describe it, and says when it can't (an item that's gone, no newer version known,
+  a recipe nobody reviewed).
 
 ## 0.4.1 — 2026-11-29
 - AI agents get a clearer description of what Review & update…, Review them first… and Release notes do (they only open a dialog), that updating selected rows leaves out the ones that need their own Update, and that an app's Open starts its own updater.

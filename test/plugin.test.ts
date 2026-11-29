@@ -13,6 +13,7 @@ import type { Candidate, Item, Provider } from "../lib/types";
 import { PROVIDERS } from "../providers";
 import { customCandidate, recipeHash } from "../providers/custom";
 import { ACTIONS, AUTO_UPDATES_CONFIRM, FORMS } from "../ui";
+import { code, commandLine, PREVIEWED } from "../preview";
 
 const root = mkdtempSync(join(tmpdir(), "upkeep-plugin-"));
 const shell = process.env.SHELL;
@@ -347,4 +348,151 @@ test("navigation comes only from events, to whoever sent them", async () => {
 	const shown = await host.event("toast", "show-run", { run: engine.runs.at(-1)!.id });
 	expect(shown.navigations).toEqual([{ screen: "monitored" }]);
 	expect(host.messages.filter((m) => m.type === "navigate").every((m) => m.type === "navigate" && !!m.event)).toBe(true);
+});
+
+// ── approval previews: what an agent's update, rollback or cancel would do ─
+
+/** Everything describing could change: the items, jobs, runs, history and the saved file. */
+const state = (up: Awaited<ReturnType<typeof start>>) => JSON.stringify([up.engine.items, up.engine.jobs.map((j) => [j.id, j.state]), up.engine.runs.length, up.engine.audit.length, readFileSync(join(up.dir, "items.json"), "utf8")]);
+/** Previews an agent's action, checking nothing was sent (the fake host) and nothing changed. */
+async function preview(up: Awaited<ReturnType<typeof start>>, name: string, payload: unknown, instance = AGENT) {
+	const before = state(up);
+	const p = await up.host.preview("screen:monitored", name, payload, { instance });
+	expect(state(up)).toBe(before);
+	return p;
+}
+
+test("previews: declared on every update, rollback and cancel, and nothing else", () => {
+	for (const [id, d] of Object.entries(ACTIONS)) expect([id, !!d.preview]).toEqual([id, PREVIEWED.has(id)]);
+	for (const id of ["update", "update-app", "update-major", "update-auth", "update-own", "update-open", "update-many", "update-safe", "update-now", "rollback", "cancel", "run-cancel", "cancel-dialog-job"]) expect(PREVIEWED.has(id)).toBe(true);
+});
+
+test("previews: an update names the item, from → to, its exact commands, and marks the installed version", async () => {
+	const minor = fakeItem("minor", "1.0.0", "1.1.0", { name: "Mini*tool" });
+	const up = await start([minor]);
+	await up.host.open("screen:monitored", AGENT);
+	const p = await preview(up, "update", { rowId: minor.id });
+	const plan = await fake.plan(minor, "1.1.0", {} as never);
+	expect(p.text).toContain("Updates **Mini\\*tool** from `1.0.0` to `1.1.0` with Fake provider, as of the last check");
+	expect(p.text).toContain(`- ${code(commandLine(plan.steps[0]))}`);
+	expect(p.marks).toEqual([{ kind: "change", row: minor.id, column: "installed", from: "1.0.0", to: "1.1.0" }]);
+	// Nothing ran: the fake install would have written the new version.
+	expect(readFileSync(join(root, "minor.installed"), "utf8")).toBe("1.0.0");
+	expect(up.engine.jobs).toEqual([]);
+});
+
+test("previews: when the latest check failed, the text says it's from the check before", async () => {
+	const stale = fakeItem("stale", "1.0.0", "1.1.0", { state: { error: "HTTP 503", failures: 2 } as Item["state"] });
+	const up = await start([stale]);
+	await up.host.open("screen:monitored", AGENT);
+	const p = await preview(up, "update", { rowId: stale.id });
+	expect(p.text).toContain("as of the last check just now (the most recent check failed: HTTP 503)");
+});
+
+test("previews: an app that updates itself says Upkeep only opens its updater; a recipe shows its own command", async () => {
+	const app: Item = { id: "sparkle:/Applications/Scratch.app", provider: "sparkle", ref: "/Applications/Scratch.app", name: "Scratch", kind: "app", identity: "app:scratch", data: { app: "/Applications/Scratch.app", feed: "https://example.invalid/appcast.xml" }, addedAt: now, policy: "notify", state: { installed: "1.0", latest: "1.1", outdated: true, checkedAt: now, nextAt: now + 86_400_000, failures: 0 } };
+	const cand = customCandidate({ name: "Scratch tool", version: "echo 1", latest: "echo 2", update: "echo `date` > /dev/null" });
+	const recipe: Item = { ...cand, addedAt: now, policy: "notify", reviewed: recipeHash(cand.data), state: { installed: "1", latest: "2", outdated: true, checkedAt: now, nextAt: now + 86_400_000, failures: 0 } };
+	const up = await start([app, recipe]);
+	await up.host.open("screen:monitored", AGENT);
+	const opened = await preview(up, "update-open", { rowId: app.id });
+	expect(opened.text).toContain("Doesn't install **Scratch** itself: it opens **Scratch**'s own updater, which offers `1.1`");
+	expect(opened.text).toContain("- `/usr/bin/open /Applications/Scratch.app`");
+	expect(opened.marks).toEqual([{ kind: "change", row: app.id, column: "installed", from: "1.0", to: "1.1", note: "if it's installed in Scratch's updater" }]);
+	const own = await preview(up, "update-own", { rowId: recipe.id });
+	expect(own.text).toContain("- ``/bin/zsh -c 'echo `date` > /dev/null'``");
+	expect(own.text).toStartWith("Updates **Scratch tool** from `1` to `2` with its recipe's own command");
+	expect(own.text).toContain("*Your own command, run in a shell exactly as you reviewed it. Upkeep can't vouch for it.*");
+	expect(own.text).not.toContain("read it before you run it");
+});
+
+test("previews: several items list which update together, with their commands, and which are left out", async () => {
+	const a = fakeItem("a", "1.0.0", "1.0.1");
+	const b = fakeItem("b", "1.0.0", "1.2.0");
+	const major = fakeItem("major", "1.0.0", "2.0.0");
+	const current = fakeItem("current", "1.0.0", "1.0.0");
+	const up = await start([a, b, major, current]);
+	await up.host.open("screen:monitored", AGENT);
+	const p = await preview(up, "update-many", { rowIds: [a.id, b.id, major.id, current.id, "fake:gone"] });
+	expect(p.text).toStartWith("Of the 4 selected items, 2 items update together as one run, one job each, as of the last check:");
+	expect(p.text).toContain("- **a** `1.0.0` → `1.0.1`: `/bin/sh -c");
+	expect(p.text).toContain("- **major**: left out (major version); it needs its own Update");
+	expect(p.text).toContain("- **current**: left out (no update to install)");
+	expect(p.marks?.map((m) => m.row)).toEqual([a.id, b.id]);
+	// Everything ready, from the toolbar: the text says it all; from its review dialog, the list is marked.
+	const safe = await preview(up, "update-safe", {});
+	expect(safe.text).toStartWith("Of the 3 updates known, 2 items update together");
+	expect(safe.marks).toEqual([]);
+	await up.host.event("screen:monitored", "review-safe", {}, { instance: AGENT, origin: "agent" });
+	const fromDialog = await preview(up, "update-safe", {});
+	const none = await preview(up, "update-many", { rowIds: [major.id] });
+	expect(none.text).toStartWith("Of the 1 selected item, none can update together, so nothing would update.");
+	expect(none.marks).toEqual([]);
+	expect(fromDialog.marks).toEqual([{ kind: "change", list: "bulk-in", item: a.id, from: "1.0.0", to: "1.0.1" }, { kind: "change", list: "bulk-in", item: b.id, from: "1.0.0", to: "1.2.0" }]);
+	expect(up.engine.jobs).toEqual([]);
+});
+
+test("previews: a long batch stays within the limit and says how many more", async () => {
+	const items = Array.from({ length: 60 }, (_, i) => fakeItem(`pkg-with-a-long-name-${i}`, "1.0.0", "1.0.1"));
+	const up = await start(items);
+	await up.host.open("screen:monitored", AGENT);
+	const p = await preview(up, "update-many", { rowIds: items.map((i) => i.id) });
+	expect(p.text!.length).toBeLessThanOrEqual(2000);
+	expect(p.text).toMatch(/- …and \d+ more/);
+	expect(p.marks).toHaveLength(50);
+});
+
+test("previews: declined with a reason when Upkeep can't say what would run", async () => {
+	const minor = fakeItem("minor", "1.0.0", "1.1.0");
+	const unknown = fakeItem("unknown", "1.0.0", "1.0.0", { state: { outdated: true, latest: undefined } as unknown as Item["state"] });
+	const cand = customCandidate({ name: "Unreviewed", version: "echo 1", latest: "echo 2", update: "true" });
+	const unreviewed: Item = { ...cand, addedAt: now, policy: "notify", state: { installed: "1", latest: "2", outdated: true, checkedAt: now, nextAt: now + 86_400_000, failures: 0 } };
+	const up = await start([minor, unknown, unreviewed]);
+	await up.host.open("screen:monitored", AGENT);
+	expect(await preview(up, "update", { rowId: "fake:gone" })).toEqual({ unavailable: "That item isn't watched any more." });
+	expect((await preview(up, "update-major", { rowId: minor.id })).unavailable).toContain("now offers a different update (update)");
+	expect((await preview(up, "update-own", { rowId: unreviewed.id })).unavailable).toContain("Nobody has reviewed this recipe's commands yet");
+	expect((await preview(up, "rollback", { rowId: minor.id })).unavailable).toBe("Upkeep has nothing to roll minor back to.");
+	expect((await preview(up, "update-now", {})).unavailable).toBe("The review dialog isn't open on this screen.");
+	expect((await preview(up, "cancel", { rowId: "no-such-job" })).unavailable).toContain("already finished");
+	// Actions without a preview: none.
+	expect(await preview(up, "check", { rowId: minor.id })).toEqual({});
+});
+
+test("previews: a rollback shows the provider's commands; the review dialog's Update now describes its update", async () => {
+	const node: Item = { id: "nvm:node", provider: "nvm", ref: "node", name: "Node.js", kind: "runtime", identity: "tool:node", data: {}, addedAt: now, policy: "notify", state: { installed: "24.1.0", latest: "24.1.0", previous: "22.3.0", outdated: false, checkedAt: now, nextAt: now + 86_400_000, failures: 0 } };
+	const minor = fakeItem("minor", "1.0.0", "1.1.0");
+	const up = await start([node, minor]);
+	await up.host.open("screen:monitored", AGENT);
+	const back = await preview(up, "rollback", { rowId: node.id });
+	expect(back.text).toContain("Rolls **Node.js** back from `24.1.0` to `22.3.0`");
+	expect(back.text).toContain("/bin/bash -c 'source \"$NVM_DIR/nvm.sh\" && nvm alias default \"$1\"' nvm-rollback v22.3.0`");
+	expect(back.marks).toEqual([{ kind: "change", row: node.id, column: "installed", from: "24.1.0", to: "22.3.0" }]);
+	await up.host.event("screen:monitored", "review", { rowId: minor.id }, { instance: AGENT, origin: "agent" });
+	const now_ = await preview(up, "update-now", {});
+	expect(now_.text).toContain("Updates **minor** from `1.0.0` to `1.1.0`");
+	expect(now_.marks).toEqual([]);
+});
+
+test("previews: cancelling says what stops and what won't start, and stops nothing", async () => {
+	const a = fakeItem("a", "1.0.0", "1.0.1");
+	const b = fakeItem("b", "1.0.0", "1.0.1");
+	const slow = { ...fake, id: "fake", serial: true, plan: async () => ({ steps: [{ argv: ["/bin/sleep", "1"] }], warnings: [] }) };
+	PROVIDERS.splice(PROVIDERS.indexOf(fake), 1, slow);
+	cleanup.push(() => PROVIDERS.splice(PROVIDERS.indexOf(slow), 1, fake));
+	const up = await start([a, b]);
+	await up.host.open("screen:monitored", AGENT);
+	await up.host.event("screen:monitored", "update-many", { rowIds: [a.id, b.id] }, { instance: AGENT, origin: "agent" });
+	await until(() => up.engine.jobs.some((j) => j.state === "running"));
+	await Bun.sleep(400); // the coalesced redraw from starting, so the preview is the only message
+	const run = up.engine.runs.at(-1)!;
+	const p = await preview(up, "run-cancel", { rowId: run.id });
+	expect(p.text).toStartWith(`Stops **${run.title}**:`);
+	expect(p.text).toContain("running now; Upkeep stops `/bin/sleep 1` where it is. A half-run command can't be undone");
+	expect(p.text).toContain("waiting, so it won't start; nothing of it has run");
+	const waiting = up.engine.jobs.find((j) => j.state === "queued")!;
+	expect((await preview(up, "cancel", { rowId: waiting.id })).marks).toEqual([{ kind: "remove", row: waiting.id, note: "leaves the queue" }]);
+	expect(up.engine.jobs.filter((j) => j.state === "running" || j.state === "queued")).toHaveLength(2);
+	up.engine.cancelRun(run.id);
+	await until(() => up.engine.active().length === 0);
 });

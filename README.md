@@ -25,7 +25,10 @@ Search and filters are the same on every screen and ToolBelt remembers them. AI 
 Upkeep through ToolBelt, each with its own search and filters, and act on it as you would, in a
 screen and dialogs of their own. ToolBelt asks you first: every update, rollback, cancellation
 and Stop watching asks each time, and other changes ask unless you let that agent make changes
-for a while. Turning on automatic updates always asks. A custom recipe an agent adds doesn't run
+for a while. Before you allow an update, rollback or cancellation, Upkeep says in ToolBelt's
+approval what it would do: the item, from and to which version, and the exact commands it would
+run (or that it only opens the app's own updater), and View details marks the version that
+changes. Turning on automatic updates always asks. A custom recipe an agent adds doesn't run
 until you review its commands (**Review its commands…** on its row). Activity shows what an agent
 started as "An agent".
 

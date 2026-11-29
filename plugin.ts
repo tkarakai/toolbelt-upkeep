@@ -12,6 +12,7 @@ import { Store, type Settings } from "./lib/store";
 import { POLICY_LABEL, type Item, type Policy } from "./lib/types";
 import { customCandidate, recipeHash } from "./providers/custom";
 import { provider } from "./providers";
+import { describe } from "./preview";
 import { ACTIONS, activity, discover, FORMS, monitored, offeredUpdate, quick, runRowId, SCREEN, settingsScreen, UPDATE_IDS, VIEWS, visibleRuns, type Dialogs, type OpenDialog, type Review } from "./ui";
 
 const probing = () => process.env.TOOLBELT_LIFECYCLE_MODE === "probe";
@@ -379,6 +380,8 @@ export function createUpkeep(dir: string) {
 			"screen:settings": (_c, view) => settingsScreen(engine, SCREEN.settings, view, dialogs),
 			quick: () => quick(engine),
 		},
+		// Before the person allows an agent's update, rollback or cancel: what it would run. Pure.
+		onPreview: (_surface, name, payload, _c, event) => (probing() ? null : describe(engine, dialogs, name, payload, event)),
 		async onEvent(surface, name, payload, c, event) {
 			if (probing()) return false;
 			try {
