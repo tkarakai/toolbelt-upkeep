@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.4.1 — 2026-11-29
 - AI agents get a clearer description of what Review & update…, Review them first… and Release notes do (they only open a dialog), that updating selected rows leaves out the ones that need their own Update, and that an app's Open starts its own updater.
 
 ## 0.4.0 — 2026-11-28
