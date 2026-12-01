@@ -19,7 +19,8 @@ concurrency:
 jobs:
   plan:
     runs-on: macos-15
-    timeout-minutes: 10
+    # Includes waiting for a macOS runner, which can take longer than the job itself.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
@@ -74,7 +75,8 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    # Includes waiting for a macOS runner (Apple silicon runners can queue for over 15 minutes).
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
