@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.6.0 — 2026-12-01
 - Sandbox mode: when ToolBelt tests Upkeep in a sandboxed plugin development profile or the
   browser preview (`TOOLBELT_SANDBOX=1`), every screen says "Sandbox: fake software", and scans,
   checks, updates and rollbacks use fake Homebrew, Sparkle, Node.js, Bun and npm software instead
