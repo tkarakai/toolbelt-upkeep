@@ -1,6 +1,7 @@
-// Upkeep's files in its data folder: items, settings, discovered candidates (JSON, written
-// atomically), the audit log (JSON lines, append-only, rotated) and one log file per job.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+// Upkeep's files in its data folder: items, settings, the last scan's results in `cache/` (JSON,
+// written atomically), the audit log (JSON lines, append-only, rotated) and one log file per job.
+// ToolBelt's snapshots leave `cache/` out (`HISTORY` in plugin.ts): a scan rebuilds it.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Candidate, Item } from "./types";
 
@@ -61,6 +62,8 @@ export type AuditEntry = {
 };
 
 const AUDIT_MAX = 10 * 1024 * 1024;
+/** The last scan's results: rebuilt by a scan, so snapshots leave the folder out. */
+const DISCOVERED = "cache/discovered.json";
 
 export class Store {
 	readonly logs: string;
@@ -89,8 +92,13 @@ export class Store {
 	saveItems = (items: Item[]) => this.write("items.json", items);
 	settings = (): Settings => ({ ...DEFAULT_SETTINGS, ...this.read<Partial<Settings>>("settings.json", {}) });
 	saveSettings = (s: Settings) => this.write("settings.json", s);
-	discovered = () => this.read<Discovered | null>("discovered.json", null);
-	saveDiscovered = (d: Discovered) => this.write("discovered.json", d);
+	/** The last scan. Earlier versions kept it at the top of the data folder: read there until the next scan. */
+	discovered = () => this.read<Discovered | null>(DISCOVERED, null) ?? this.read<Discovered | null>("discovered.json", null);
+	saveDiscovered = (d: Discovered) => {
+		mkdirSync(join(this.dir, "cache"), { recursive: true });
+		this.write(DISCOVERED, d);
+		rmSync(join(this.dir, "discovered.json"), { force: true });
+	};
 
 	audit(entry: AuditEntry) {
 		const file = join(this.dir, "audit.jsonl");

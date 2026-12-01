@@ -14,7 +14,11 @@ import { POLICY_LABEL, type Item, type Policy } from "./lib/types";
 import { customCandidate, recipeHash } from "./providers/custom";
 import { provider } from "./providers";
 import { describe } from "./preview";
+import { autoUpdates, itemField, itemFieldValue, pinned, recipeReviewed, revert, skipped, unwatched, watched } from "./records";
 import { ACTIONS, activity, discover, FORMS, monitored, offeredUpdate, quick, runRowId, SCREEN, settingsScreen, UPDATE_IDS, VIEWS, visibleRuns, type Dialogs, type OpenDialog, type Review } from "./ui";
+
+/** Folders in the data folder snapshots leave out (see `history` below). */
+export const HISTORY = { exclude: ["cache", "sandbox"] };
 
 const probing = () => process.env.TOOLBELT_LIFECYCLE_MODE === "probe";
 
@@ -201,23 +205,33 @@ export function createUpkeep(dir: string) {
 				const target = dialog?.kind === "review" ? engine.item(dialog.review.itemId) : it;
 				if (dialog?.kind === "review") close();
 				if (!target) return false;
+				const was = target.skip;
 				engine.update(target.id, { skip: target.state.latest }, `Skipped version ${target.state.latest}`, by);
+				if (was !== target.skip) c.recorded(skipped(target, was, target.skip));
 				return;
 			}
 			case "pin":
 			case "unpin":
 				if (!it) return false;
+				if (!!it.pinned !== (name === "pin")) c.recorded(pinned(it, !!it.pinned, name === "pin"));
 				setItemField(it, "pinned", name === "pin", by);
 				return;
 			case "rollback":
 				if (!it) return false;
 				return startedJob(engine.enqueue("rollback", it, by, undefined, undefined, surface));
+			// Stop watching: recorded with the item's settings, so the person can watch it again as it was.
 			case "remove":
 				if (!it) return false;
+				c.recorded(unwatched(it));
 				engine.remove(it.id, by);
 				return;
 			case "remove-many":
-				for (const id of ids) engine.remove(id, by);
+				for (const id of ids) {
+					const gone = engine.item(id);
+					if (!gone) continue;
+					c.recorded(unwatched(gone));
+					engine.remove(id, by);
+				}
 				return;
 			case "update-now": {
 				// From the review dialog: it stays open and follows the update.
@@ -250,6 +264,7 @@ export function createUpkeep(dir: string) {
 				const want = name === "monitor" ? (rowId ? [rowId] : []) : name === "monitor-many" ? ids : (engine.discovered?.diff?.added ?? []);
 				const cands = (engine.discovered?.candidates ?? []).filter((x) => want.includes(x.id));
 				const added = engine.add(cands, {}, by);
+				for (const a of added) c.recorded(watched(a));
 				if (added.length) c.toast(`Watching ${added.length} more; checking ${added.length === 1 ? "it" : "them"} now`, "success");
 				const check = added.length ? engine.jobs.find((j) => j.itemId === added[0].id && j.type === "check") : undefined;
 				return { data: { watching: added.map((i) => i.id), run: check?.run ?? null } };
@@ -304,7 +319,7 @@ export function createUpkeep(dir: string) {
 				// Saving is the person's review of these exact commands, but only when the person saves.
 				// An agent's recipe waits for the person to review it in Upkeep before anything runs.
 				const reviewed = event.origin === "person";
-				engine.add([cand], reviewed ? { reviewed: recipeHash(cand.data) } : {}, by);
+				for (const a of engine.add([cand], reviewed ? { reviewed: recipeHash(cand.data) } : {}, by)) c.recorded(watched(a));
 				if (reviewed) engine.record({ event: "changed", item: cand.id, name: cand.name, text: `Reviewed commands: ${cand.data.version} | ${cand.data.latest} | ${cand.data.update}`, tone: "warning", by });
 				else engine.record({ event: "changed", item: cand.id, name: cand.name, text: `Added by ${event.agent ?? "an agent"}, not reviewed: nothing runs until you review its commands`, tone: "warning", by });
 				return { data: { item: cand.id, reviewed } };
@@ -319,19 +334,26 @@ export function createUpkeep(dir: string) {
 				const r = engine.item(dialog.itemId);
 				close();
 				if (!r) return false;
+				c.recorded(recipeReviewed(r, !!r.reviewed));
 				engine.update(r.id, { reviewed: recipeHash(r.data) }, `Reviewed commands: ${r.data.version} | ${r.data.latest} | ${r.data.update}`, "you");
 				return startedJob(engine.enqueue("check", r, "you", undefined, undefined, surface));
 			}
 			case "auto-updates-on":
-			case "auto-updates-off":
-				engine.setSettings({ autoUpdates: name === "auto-updates-on" }, by);
+			case "auto-updates-off": {
+				const on = name === "auto-updates-on";
+				if (engine.settings.autoUpdates !== on) c.recorded(autoUpdates(on));
+				engine.setSettings({ autoUpdates: on }, by);
 				return;
+			}
 			case "field": {
 				const { form, field, value } = payload ?? {};
 				if (form === "settings") return setSetting(field, value, by);
 				if (form === "item" && dialog?.kind === "settings") {
 					const target = engine.item(dialog.itemId);
 					if (!target) return false;
+					// Named by the item, not revertible (records.ts, itemField).
+					const rec = itemField(engine, target, field, itemFieldValue(target, field), value);
+					if (rec) c.recorded(rec);
 					setItemField(target, field, value, by);
 					return;
 				}
@@ -374,6 +396,10 @@ export function createUpkeep(dir: string) {
 		// Search and filters: the SDK applies their events, the host saves the person's.
 		views: VIEWS,
 		actions: ACTIONS,
+		// Snapshots leave out what's rebuilt or mirrors software outside Upkeep: the last scan's
+		// results (a scan rebuilds them) and sandbox mode's fake software and scratch folder. A
+		// restore leaves those as they are, as it leaves this Mac's real software.
+		history: HISTORY,
 		forms: FORMS,
 		render: {
 			"screen:monitored": (_c, view) => monitored(engine, SCREEN.updates, view, dialogs),
@@ -384,6 +410,15 @@ export function createUpkeep(dir: string) {
 		},
 		// Before the person allows an agent's update, rollback or cancel: what it would run. Pure.
 		onPreview: (_surface, name, payload, _c, event) => (probing() ? null : describe(engine, dialogs, name, payload, event)),
+		// The person reverts a recorded change from ToolBelt's history: settings only (records.ts).
+		onRevert(record, c) {
+			if (probing()) return false;
+			try {
+				revert(engine, record, c);
+			} finally {
+				c.invalidate();
+			}
+		},
 		async onEvent(surface, name, payload, c, event) {
 			if (probing()) return false;
 			try {

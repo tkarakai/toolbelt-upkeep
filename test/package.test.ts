@@ -88,6 +88,8 @@ afterAll(async () => { await stop(); rmSync(root, { recursive: true, force: true
 test("clean release archive: all screens, opt-in, reversible Discover, scratch update, logs and restart", async () => {
  await launch();
  expect(messages.find((m) => m.type === "hello")).toMatchObject({ protocol: 3, capabilities: expect.arrayContaining(["ui.core", "ui.action-key", "lifecycle"]) });
+ // Snapshots leave out the last scan and sandbox mode's fakes.
+ expect(messages.find((m) => m.type === "hello").declarations.history).toEqual({ exclude: ["cache", "sandbox"] });
  expect(JSON.stringify(trees.get("screen:monitored"))).toContain("Nothing watched yet");
  for (const file of ["items.json", "discovered.json", "audit.jsonl"]) expect(existsSync(join(data, file))).toBe(false);
  await stop();
@@ -212,7 +214,7 @@ test("views: the SDK applies the person's search and filters, agents read with t
   { at: now - 2000, event: "added", item: alpha.id, name: "Alpha recipe", text: "Watching", tone: "info", by: "you" },
   { at: now - 1000, event: "check", item: beta.id, name: "Beta tool", text: "Up to date at 1.0.0", tone: "success", by: "schedule" },
  ].map((e) => JSON.stringify(e)).join("\n") + "\n");
- rmSync(join(data, "discovered.json"), { force: true });
+ for (const file of ["discovered.json", "cache"]) rmSync(join(data, file), { recursive: true, force: true });
  await launch();
  expect(messages.find((m) => m.type === "hello").declarations.views).toEqual({
   "screen:monitored": { search: true, filters: { kind: [] } },
@@ -269,7 +271,7 @@ test("views: the SDK applies the person's search and filters, agents read with t
  for (const [field, value] of Object.entries({ name: "Agent fixture", version: "/bin/echo 1.0.0", latest: "/bin/echo 2.0.0", update: "/usr/bin/true" })) agentEvent("field", { form: "recipe", field, value });
  const save = agentEvent("recipe-save", { dialog: "recipe" });
  await until(() => !!result(save));
- expect(result(save)).toEqual({ type: "result", id: save, handled: true, data: { item: "custom:agent-fixture", reviewed: false } });
+ expect(result(save)).toEqual({ type: "result", id: save, handled: true, data: { item: "custom:agent-fixture", reviewed: false }, records: [{ row: "custom:agent-fixture", kind: "add", to: "Agent fixture (Custom recipes)", revert: { unwatch: { policy: "notify" } } }] });
  const saved = JSON.parse(readFileSync(join(data, "items.json"), "utf8")).find((i: any) => i.id === "custom:agent-fixture");
  expect(saved.reviewed).toBeUndefined();
  expect(saved.state.checkedAt).toBeUndefined();
