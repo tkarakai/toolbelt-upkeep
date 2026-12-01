@@ -5,7 +5,7 @@
     "": {
       "name": "toolbelt-upkeep",
       "dependencies": {
-        "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.8.0/toolbelt-sdk-0.8.0.tgz",
+        "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.10.0/toolbelt-sdk-0.10.0.tgz",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -14,7 +14,7 @@
     },
   },
   "packages": {
-    "@toolbelt/sdk": ["@toolbelt/sdk@https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.8.0/toolbelt-sdk-0.8.0.tgz", { "bin": { "toolbelt-release": "./release/cli.js" } }, "sha512-mK0fuAMBMMg0QUuCgeZX9wPjVQQntaIDDflxKciMrXc0pXhphVpzf7oHqocl8REqP3S+ksvDGZRIr/ZH5eQmaw=="],
+    "@toolbelt/sdk": ["@toolbelt/sdk@https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.10.0/toolbelt-sdk-0.10.0.tgz", { "bin": { "toolbelt-release": "./release/cli.js" } }, "sha512-6ZMdeBNJsxRz5CncEDIOT/BoTyJEVJGxygT0mY+LHfYZtiveO5GrMpWsyKHAdpBWUnN8/jjD4s/RjQpcRA9ewA=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

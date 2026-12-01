@@ -16,6 +16,6 @@
     "typescript": "~7.0.2"
   },
   "dependencies": {
-    "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.8.0/toolbelt-sdk-0.8.0.tgz"
+    "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.10.0/toolbelt-sdk-0.10.0.tgz"
   }
 }

@@ -37,10 +37,26 @@ off globally. Passwords, app quitting and custom commands require attention. Cus
 must be reviewed and never run automatically. Bulk updates exclude items requiring individual
 review, including apps, major upgrades, blocked/auth-required items, pins and skipped versions.
 
+ToolBelt's History keeps what each change to Upkeep's settings did, item by item: starting and
+stopping watching, skipped versions, pins, automatic updates on or off, recipe reviews, each
+item's settings and the Settings screen's options. Revert puts a change back, as you: stopping
+watching comes back with the item's settings, Settings' options go back to what they were, and
+turning automatic updates on goes back to off (turning them on always asks, so a revert never
+does). Upkeep refuses a revert when the item or setting changed again since, or is gone. Edits in
+an item's settings dialog are recorded but can't be reverted; change them back in the dialog.
+Checks, scans, updates, rollbacks and cancellations aren't in it: reverting can't undo what they
+did to software.
+
+**Restoring Upkeep's data from a snapshot** (ToolBelt's History) brings back its settings, what
+it watches and its activity, never the software: apps, tools and packages stay at the versions
+installed now, and the Settings screen says so. Snapshots leave out the last scan's results
+(`cache/`, which a scan rebuilds) and sandbox mode's fake software (`sandbox/`), and a restore
+leaves them as they are. Versions shown after a restore come from the last check until the next.
+
 Update the plugin through Toolbelt's plugin manager. Upkeep defers unloading or upgrading while
 work is queued or running; let it finish (Activity › Now) or explicitly cancel it before retrying. Disabling
 retains the package and data. Removal retains data unless you separately choose to delete it.
-Plugin data recovery does not undo software updates performed by its providers.
+Plugin data recovery and snapshot restores do not undo software updates performed by its providers.
 
 ## Develop and maintain
 
@@ -73,10 +89,11 @@ The test suite covers provider/version policy, engine safety and persistence, mi
 and execution of actual archives outside this checkout without ambient `node_modules`
 (including protocol 3 results, agent instances and per-instance dialogs). `test/plugin.test.ts`
 runs the plugin under the SDK's `fakeHost`, which rejects undeclared action and form ids, with a
-fake provider whose updates write scratch files; `test/sandbox.test.ts` covers sandbox mode.
+fake provider whose updates write scratch files; `test/records.test.ts` covers per-record history
+(records, reverts and refusals, snapshot exclusions); `test/sandbox.test.ts` covers sandbox mode.
 For changes, add coverage where behavior is owned: providers in `providers/`, orchestration
 in `lib/engine.ts`, UI definitions and action/form declarations in `ui.ts`, events in `plugin.ts`,
-and packaging in `scripts/`.
+records and reverts in `records.ts`, and packaging in `scripts/`.
 
 To update the SDK dependency, choose a public compatible SDK release asset, change the pinned
 dependency with Bun and commit the regenerated lockfile. Keep required capabilities and runtime

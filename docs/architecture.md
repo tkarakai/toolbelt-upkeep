@@ -83,7 +83,7 @@ status dot; the review dialog follows an update it started. When the card isn't 
 toast offers **Show**, which uses SDK navigation (allowed by the host only right after a user
 event) to open the outcome. A single status function (`statusOf`) decides an item's group, dot
 and actions; `reviewReason`/`updateActionFor` keep row confirmations consistent with bulk
-eligibility. Scans store a comparison with the previous scan (`ScanDiff`) in `discovered.json`.
+eligibility. Scans store a comparison with the previous scan (`ScanDiff`) in `cache/discovered.json`.
 
 Required capabilities are `ui.core`, `ui.action-key`, `ui.split-action`, `navigate` and
 `lifecycle`. `toolbelt.json` declares
@@ -97,6 +97,7 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | `index.ts` | Runs the plugin definition with the SDK's data folder |
 | `plugin.ts` | SDK lifecycle, surfaces, per-instance dialogs, event dispatch and review/confirmation flows |
 | `preview.ts` | Approval previews: what an agent's update, rollback or cancel would run, without running anything |
+| `records.ts` | Per-record history: what each change to Upkeep's own settings did (`ctx.recorded`) and reverting it (`onRevert`) |
 | `ui.ts` | Action and form declarations, declarative screens, tables, dialogs, quick view and action shortcuts |
 | `lib/engine.ts` | Queue, runs and summaries, scan comparison, scheduling, safety policy, update/check/rollback orchestration and audit |
 | `lib/store.ts` | Managed JSON files, audit rotation and per-job logs |
@@ -139,6 +140,37 @@ An update plan is shown before execution, and the installed version is checked a
 Provider rollback is an explicit provider operation; it is not a promise to undo all external
 changes or interrupted commands.
 
+## History
+
+ToolBelt keeps snapshots of the data folder and, per change, the records Upkeep reports
+(`records.ts`). Upkeep records only changes to its own settings, row by row, with the item's id as
+the row (the Updates, Discover and Settings rows name it) and display text, not raw values:
+
+| Change | Record | Revert |
+| --- | --- | --- |
+| `monitor`, `monitor-many`, `monitor-new`, `recipe-save` | `add` per item started | Stops watching, refused if the item's settings changed since (it would forget them) or it's busy |
+| `remove`, `remove-many` | `remove` per item, with its candidate and settings | Watches it again with those settings (and a check), refused if it's watched again already |
+| `skip` | Skipped version | Puts the earlier skip back, refused if the skip changed again |
+| `pin`, `unpin` | Pinned | Pins or unpins back, refused if Pinned changed again |
+| `auto-updates-on` | Allow automatic updates, row `settings` | Turns them off, refused if they're off already. The revert's record carries nothing to revert |
+| `auto-updates-off` | Allow automatic updates | None: turning them on asks first (`AUTO_UPDATES_CONFIRM`) |
+| `recipe-approve` | Commands: not reviewed → reviewed | None |
+| `item` form fields (the item dialog) | The field's label, option labels | None: ToolBelt reverts only its own field records, and those can't find a dialog's form |
+| `settings` form fields (Settings screen) | ToolBelt's own records (row `""`) | ToolBelt's generic field revert |
+
+Those actions are declared `revert: true`; `onRevert` puts the change back as the person (`by:
+"you"` in the audit log), reports the reverse change, and throws `InvalidInput` with the reason
+when the item or setting moved on since or is gone. Checks, scans, updates, rollbacks, cancels
+and Run in Terminal report nothing and aren't revertible: what they did to software can't be put
+back. Item ids longer than 256 characters and records past 200 per result are dropped by the SDK.
+
+Snapshots leave out `cache/` (the last scan's results, `cache/discovered.json`, rebuilt by a scan)
+and `sandbox/` (sandbox mode's fake software and recipe scratch folder): `HISTORY` in `plugin.ts`.
+A restore leaves both as they are, so sandbox mode behaves like a real Mac, whose software a
+restore never touches. Restoring brings back settings, items (with their last check's versions,
+until the next check), the audit log and job logs. The Settings screen's `RESTORE_NOTE` says so.
+`prepare` with reason `restore` is refused while work is queued or running, as for an upgrade.
+
 ## Sandbox mode
 
 ToolBelt sets `TOOLBELT_SANDBOX=1` when it is testing Upkeep (a sandboxed plugin development
@@ -165,7 +197,8 @@ Everything else (screens, safety rules, approvals, previews, audit, rollback) is
 ## Data and lifecycle
 
 The SDK's `dataDir()` resolves the directory Toolbelt supplies through `TOOLBELT_DATA_DIR`.
-Store keeps `items.json`, `settings.json`, `discovered.json`, append-only/rotated `audit.jsonl`
+Store keeps `items.json`, `settings.json`, `cache/discovered.json` (the last scan; earlier
+versions kept `discovered.json` at the top, read until the next scan replaces it), append-only/rotated `audit.jsonl`
 and `logs/<job>.log` there. JSON state writes use temporary files and rename. The engine creates
 its password-rejection helper in this managed directory. Package files remain immutable.
 
@@ -203,5 +236,7 @@ without ambient dependencies, plus SDK-applied search/filters, event results, in
 instances, an agent's unreviewed recipe and a declined preview that sends nothing else. `test/plugin.test.ts` runs the plugin under the SDK's
 `fakeHost` (declarations, rendered ids, result data, the update-id check, confirmations,
 per-instance dialogs and toasts, and approval previews through `preview()`: text, marks, declines,
-limits, and that nothing is sent, run or changed while describing) with a fake provider. Visual and keyboard checks use the standalone Plugin Tester with
+limits, and that nothing is sent, run or changed while describing) with a fake provider.
+`test/records.test.ts` covers the records each settings change reports, reverts and their refusals,
+the `history` exclusions and the scan cache's location. Visual and keyboard checks use the standalone Plugin Tester with
 its production renderer and isolated profiles.

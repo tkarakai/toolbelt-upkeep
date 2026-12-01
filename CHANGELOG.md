@@ -6,6 +6,18 @@
   checks, updates and rollbacks use fake Homebrew, Sparkle, Node.js, Bun and npm software instead
   of this Mac's. Custom recipes run only in a scratch folder in Upkeep's data, without network
   access; no other command runs and nothing is downloaded.
+- ToolBelt's History (ToolBelt 0.14.0 or newer) shows what each change to Upkeep's settings did,
+  item by item: starting and stopping watching, skipped versions, pins, turning automatic updates
+  on or off, recipe reviews, each item's settings and the Settings screen's options. **Revert**
+  puts one back: an item you stopped watching comes back with its settings, a skip or pin goes
+  back, and turning automatic updates on goes back to off (a revert never turns them on). Upkeep
+  says why when it can't: the item or setting changed again since, or it's gone. Edits in an
+  item's settings dialog are shown but can't be reverted. Checks, scans, updates, rollbacks and
+  cancellations aren't recorded: reverting can't undo what they did to software.
+- Restoring Upkeep's data from a ToolBelt snapshot brings back its settings, what it watches and
+  its activity, never the software: apps, tools and packages stay at the versions installed now.
+  The Settings screen says so. Snapshots leave out the last scan's results (now kept in `cache/`
+  in Upkeep's data) and sandbox mode's fake software; a restore leaves them as they are.
 
 ## 0.5.0 — 2026-11-29
 - Requires ToolBelt 0.11.0 or newer.

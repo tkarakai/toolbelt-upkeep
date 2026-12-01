@@ -26,6 +26,8 @@ export type Dialogs = Map<string, OpenDialog>;
 export const SCREEN = { updates: "screen:monitored", discover: "screen:discover", activity: "screen:activity", settings: "screen:settings" } as const;
 
 // ── what each action and form does (ToolBelt asks the person before an agent's change) ──
+// `revert: true`: the person can revert the change later from ToolBelt's history (records.ts):
+// only changes to Upkeep's own settings, never what reached software on this Mac.
 // `preview: true`: Upkeep says what an agent's run would do, with the exact commands (preview.ts).
 const RUNS_UPDATE: ActionDeclaration = { effect: "external", describe: "Runs the update's commands: changes software on this Mac", preview: true };
 const STOPS_WORK: ActionDeclaration = { effect: "external", describe: "Stops queued and running work; a half-run update command can't be undone", preview: true };
@@ -48,11 +50,11 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	check: { effect: "write", describe: "Only reads: asks for the newest version and records it" },
 	"check-many": { effect: "write", describe: "Only reads: asks for the newest versions and records them" },
 	"check-all": { effect: "write", describe: "Only reads: checks every watched item" },
-	skip: { effect: "write", describe: "Stops offering this version; newer ones are offered again" },
-	pin: { effect: "write", describe: "Keeps this version: updates are shown but not offered" },
-	unpin: { effect: "write" },
-	remove: { effect: "destructive", describe: "Stops watching: forgets the item's settings and recipe. Nothing is uninstalled" },
-	"remove-many": { effect: "destructive", describe: "Stops watching the rows: forgets their settings. Nothing is uninstalled" },
+	skip: { effect: "write", revert: true, describe: "Stops offering this version; newer ones are offered again" },
+	pin: { effect: "write", revert: true, describe: "Keeps this version: updates are shown but not offered" },
+	unpin: { effect: "write", revert: true },
+	remove: { effect: "destructive", revert: true, describe: "Stops watching: forgets the item's settings and recipe. Nothing is uninstalled" },
+	"remove-many": { effect: "destructive", revert: true, describe: "Stops watching the rows: forgets their settings. Nothing is uninstalled" },
 	review: { effect: "view", describe: "Opens the review dialog: what will run and the release notes. Nothing runs until its Update now" },
 	notes: { effect: "view", describe: "Opens the release notes of the installed version" },
 	"review-safe": { effect: "view", describe: "Opens a dialog listing the ready updates. Nothing runs until its Update button" },
@@ -62,9 +64,9 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	"dialog-done": OPENS,
 	// Discover
 	scan: { effect: "write", describe: "Only reads: lists what's installed and compares it with the last scan" },
-	monitor: { effect: "write", describe: "Starts watching and checks it now" },
-	"monitor-many": { effect: "write", describe: "Starts watching the rows and checks them now" },
-	"monitor-new": { effect: "write", describe: "Starts watching everything new since the last scan" },
+	monitor: { effect: "write", revert: true, describe: "Starts watching and checks it now" },
+	"monitor-many": { effect: "write", revert: true, describe: "Starts watching the rows and checks them now" },
+	"monitor-new": { effect: "write", revert: true, describe: "Starts watching everything new since the last scan" },
 	// Runs and jobs
 	"run-cancel": STOPS_WORK,
 	cancel: STOPS_WORK,
@@ -75,10 +77,10 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	"show-run": OPENS,
 	// Settings
 	"add-recipe": OPENS,
-	"recipe-save": { effect: "write", describe: "Adds the recipe. One an agent adds doesn't run until the person reviews its commands" },
+	"recipe-save": { effect: "write", revert: true, describe: "Adds the recipe. One an agent adds doesn't run until the person reviews its commands" },
 	"review-recipe": { effect: "view", agent: false },
 	"recipe-approve": { effect: "write", agent: false, describe: "Lets the recipe's commands run" },
-	"auto-updates-on": { effect: "write", describe: "Lets Upkeep install updates on its own, for items whose policy allows it" },
+	"auto-updates-on": { effect: "write", revert: true, describe: "Lets Upkeep install updates on its own, for items whose policy allows it" },
 	"auto-updates-off": { effect: "write", describe: "Stops automatic updates" },
 };
 
@@ -695,9 +697,15 @@ export function settingsScreen(engine: Engine, surface: string, view: View, dial
 					: [{ type: "text", text: "None yet.", tone: "muted" }],
 			},
 			{ type: "text", text: `Data, audit log and job logs: ${tilde(engine.store.dir)}`, tone: "muted" },
+			// ToolBelt's History screen restores this folder; say what that can't do.
+			{ type: "text", text: RESTORE_NOTE, tone: "muted" },
 		],
 	});
 }
+
+/** What restoring Upkeep's data from a ToolBelt snapshot does, and doesn't. */
+export const RESTORE_NOTE =
+	"Restoring Upkeep from a snapshot in ToolBelt's History brings back its settings, what it watches and its activity, never the software: apps, tools and packages stay at the versions installed now. The last scan stays as it is, and versions shown come from the last check until the next one.";
 
 export const AUTO_UPDATES_CONFIRM = "Allow automatic updates? From now on, Upkeep installs updates on its own schedule, without asking, for each item whose policy isn't “Notify only”. Updates that need a password, quit an app, update in their own app or are your own commands still never run on their own.";
 
