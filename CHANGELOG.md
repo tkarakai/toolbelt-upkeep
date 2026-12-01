@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Apple silicon only, like the Toolbelt app: there is no Intel (darwin-x64) package anymore.
 
 ## 0.6.0 — 2026-12-01
 - Sandbox mode: when ToolBelt tests Upkeep in a sandboxed plugin development profile or the
