@@ -14,8 +14,8 @@ import { POLICY_LABEL, type Item, type Policy } from "./lib/types";
 import { customCandidate, recipeHash } from "./providers/custom";
 import { provider } from "./providers";
 import { describe } from "./preview";
-import { autoUpdates, itemField, itemFieldValue, pinned, recipeReviewed, revert, skipped, unwatched, watched } from "./records";
-import { ACTIONS, activity, discover, FORMS, monitored, offeredUpdate, quick, runRowId, SCREEN, settingsScreen, UPDATE_IDS, VIEWS, visibleRuns, type Dialogs, type OpenDialog, type Review } from "./ui";
+import { autoUpdates, itemField, itemFieldValue, pinned, recipeReviewed, revert, skipped, unskip, unwatched, watched } from "./records";
+import { ACTIONS, activity, discover, FORMS, LINE_ACTIONS, lines, monitored, offeredUpdate, runRowId, SCREEN, settingsScreen, UPDATE_IDS, VIEWS, visibleRuns, type Dialogs, type OpenDialog, type Review } from "./ui";
 
 /** Folders in the data folder snapshots leave out (see `history` below). */
 export const HISTORY = { exclude: ["cache", "sandbox"] };
@@ -42,7 +42,19 @@ export function createUpkeep(dir: string) {
 			pending = null;
 			ctx?.invalidate();
 			ctx?.badge(engine.updates().length || null);
+			pushLines();
 		}, 250);
+	};
+
+	// Lines (ui.ts): sent when they change, with the badge, and right after an event or a revert.
+	let sentLines = "";
+	const pushLines = () => {
+		if (!ctx) return;
+		const now = lines(engine);
+		const key = JSON.stringify(now);
+		if (key === sentLines) return;
+		sentLines = key;
+		ctx.lines(now);
 	};
 
 	const engine = new Engine(store, changed);
@@ -77,8 +89,7 @@ export function createUpkeep(dir: string) {
 	function updateMany(items: Item[], surface: string, by: By, title?: string) {
 		const list = items.filter((i) => hasUpdate(i) && !i.state.blocked);
 		if (!list.length) return null;
-		const where = surface === "quick" ? SCREEN.updates : surface;
-		return engine.batch("update", list, by, title ?? (list.length === 1 ? `Update ${list[0].name}` : `Update ${list.length} items`), where, (i) => i.state.latest);
+		return engine.batch("update", list, by, title ?? (list.length === 1 ? `Update ${list[0].name}` : `Update ${list.length} items`), surface, (i) => i.state.latest);
 	}
 
 	// ── review: plan + every release note between installed and newest ──────
@@ -145,9 +156,13 @@ export function createUpkeep(dir: string) {
 		const dialog = dialogs.get(instance);
 		const open = (d: OpenDialog) => void dialogs.set(instance, d);
 		const close = () => void dialogs.delete(instance);
+		// A line's button (the menu bar popover, a paired device). Nothing runs from a line: it
+		// skips a version in place, or shows the Updates screen with the review dialog open there.
+		const fromLine = surface === "lines";
+		if (fromLine && !LINE_ACTIONS.has(name)) return false;
 
 		if (UPDATE_IDS.has(name)) {
-			// One click from a row or the quick view: the row and a card show the progress. The
+			// One click from a row: the row and a card show the progress. The
 			// action id carries the confirmation the person (or the approval) saw: it must still be
 			// the one this item offers.
 			if (!it) throw new Error("That item isn't watched any more");
@@ -180,7 +195,7 @@ export function createUpkeep(dir: string) {
 				return { data: { run: r?.id ?? null, jobs: r ? [...r.jobs] : [], notIncluded: left.map((i) => i.id) } };
 			}
 			case "review-safe":
-				if (surface === "quick") {
+				if (fromLine) {
 					dialogs.set(PERSON, { surface: SCREEN.updates, kind: "bulk" });
 					c.navigate("monitored");
 				} else open({ surface, kind: "bulk" });
@@ -188,7 +203,7 @@ export function createUpkeep(dir: string) {
 			case "review":
 			case "notes":
 				if (!it) return false;
-				if (surface === "quick") {
+				if (fromLine) {
 					c.navigate("monitored", { select: it.id });
 					openReview(PERSON, SCREEN.updates, it);
 				} else openReview(instance, surface, it);
@@ -202,12 +217,27 @@ export function createUpkeep(dir: string) {
 				open({ surface, kind: "history", itemId: it.id });
 				return;
 			case "skip": {
-				const target = dialog?.kind === "review" ? engine.item(dialog.review.itemId) : it;
-				if (dialog?.kind === "review") close();
+				// From the review dialog: the item it shows. From a line: the line's item, whatever dialog is open.
+				const shown = !fromLine && dialog?.kind === "review" ? dialog : undefined;
+				const target = shown ? engine.item(shown.review.itemId) : it;
+				if (shown) close();
 				if (!target) return false;
 				const was = target.skip;
 				engine.update(target.id, { skip: target.state.latest }, `Skipped version ${target.state.latest}`, by);
-				if (was !== target.skip) c.recorded(skipped(target, was, target.skip));
+				if (was === target.skip) return;
+				c.recorded(skipped(target, was, target.skip));
+				// The person can take it back at once (on a line, the toast shows in the line's place).
+				if (event.origin === "person") c.toast(`Skipped ${target.name} ${target.skip}`, "default", { id: "unskip", label: "Undo", payload: { rowId: target.id, skip: was ?? null, was: target.skip ?? null }, ...(c.capabilities.has("ui.toast-key") ? { key: "cmd+z" } : {}) });
+				return;
+			}
+			case "unskip": {
+				// The skip toast's Undo: the same as reverting the skip's record, which stays in the history.
+				if (event.origin !== "person") return false;
+				if (!it) throw new Error("That item isn't watched any more");
+				const { skip, was } = payload ?? {};
+				if (typeof was !== "string" || !(skip === null || typeof skip === "string")) return false;
+				unskip(engine, it, { skip, was }, c, "undone");
+				c.toast(skip ? `Skipping ${it.name} ${skip} again` : `${it.name} ${was} is offered again`);
 				return;
 			}
 			case "pin":
@@ -301,8 +331,7 @@ export function createUpkeep(dir: string) {
 				// Job ids, or Activity rows that end with "|<job id>".
 				const job = rowId?.includes("|") ? rowId.split("|").pop() : rowId;
 				if (!job) return false;
-				if (surface === "quick") dialogs.set(PERSON, { surface: SCREEN.activity, kind: "log", jobId: job });
-				else open({ surface, kind: "log", jobId: job });
+				open({ surface, kind: "log", jobId: job });
 				return;
 			}
 			// Settings and dialogs
@@ -383,6 +412,7 @@ export function createUpkeep(dir: string) {
 			if (!probing()) await initPath();
 			engine.start();
 			c.badge(engine.updates().length || null);
+			pushLines();
 		},
 		onOpen: (surface, _c, { origin }) => {
 			if (origin === "person") personOpen.add(surface);
@@ -406,7 +436,6 @@ export function createUpkeep(dir: string) {
 			"screen:discover": (_c, view) => discover(engine, SCREEN.discover, view, dialogs),
 			"screen:activity": (_c, view) => activity(engine, SCREEN.activity, view, dialogs),
 			"screen:settings": (_c, view) => settingsScreen(engine, SCREEN.settings, view, dialogs),
-			quick: () => quick(engine),
 		},
 		// Before the person allows an agent's update, rollback or cancel: what it would run. Pure.
 		onPreview: (_surface, name, payload, _c, event) => (probing() ? null : describe(engine, dialogs, name, payload, event)),
@@ -417,6 +446,7 @@ export function createUpkeep(dir: string) {
 				revert(engine, record, c);
 			} finally {
 				c.invalidate();
+				pushLines();
 			}
 		},
 		async onEvent(surface, name, payload, c, event) {
@@ -429,6 +459,7 @@ export function createUpkeep(dir: string) {
 				throw e;
 			} finally {
 				c.invalidate();
+				pushLines();
 			}
 		},
 	};

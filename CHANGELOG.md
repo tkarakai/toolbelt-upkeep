@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- ToolBelt's menu bar popover (ToolBelt 0.20.0 or newer, now required) lists what Upkeep has for
+  you, in place of the quick view: each update that is blocked or needs your password, with
+  **Review…** and **Skip this version**; software past or near its end of life, with
+  **Review…**; and one line, "N safe updates are ready", with **Review…**. The same lines show
+  under "For you" on a paired device. Review… opens the Updates screen with the review dialog;
+  no update starts from the popover.
+- Skipping a version, from the popover or a screen, now says "Skipped <name> <version>" with
+  **Undo** (⌘Z), which offers the version again. The skip and its undo both stay in the history.
 
 ## 0.6.0 — 2026-12-01
 - Sandbox mode: when ToolBelt tests Upkeep in a sandboxed plugin development profile or the

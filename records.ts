@@ -109,6 +109,17 @@ export function itemField(engine: Engine, it: Item, field: string, was: unknown,
 	return from === to ? undefined : { row: it.id, field: label, from, to };
 }
 
+/**
+ * Puts an item's skip back to what it was before a change (a revert from history, or the Undo of
+ * the toast that answered a skip), and records that as a change of its own. Refused when the skip
+ * changed again since.
+ */
+export function unskip(engine: Engine, it: Item, r: Extract<Revert, { skip: string | null }>, c: Context, how: "reverted" | "undone"): void {
+	if ((it.skip ?? null) !== r.was) throw new InvalidInput(`${quoted(it)}'s Skipped version changed again since.`);
+	engine.update(it.id, { skip: r.skip ?? undefined }, r.skip ? `Skipped version ${r.skip} (${how})` : `Offers version ${r.was} again (${how})`, "you");
+	c.recorded(skipped(it, r.was ?? undefined, r.skip ?? undefined));
+}
+
 // ── putting a change back ────────────────────────────────────────────────
 
 /** `onRevert`: puts one record back as the person, or refuses with why. Nothing outside Upkeep's settings changes. */
@@ -137,11 +148,7 @@ export function revert(engine: Engine, record: RevertRecord, c: Context): void {
 		engine.remove(it.id, by);
 		return void c.recorded(unwatched(it));
 	}
-	if ("skip" in r) {
-		if ((it.skip ?? null) !== r.was) throw new InvalidInput(`${quoted(it)}'s Skipped version changed again since.`);
-		engine.update(it.id, { skip: r.skip ?? undefined }, r.skip ? `Skipped version ${r.skip} (reverted)` : `Offers version ${r.was} again (reverted)`, by);
-		return void c.recorded(skipped(it, r.was ?? undefined, r.skip ?? undefined));
-	}
+	if ("skip" in r) return unskip(engine, it, r, c, "reverted");
 	if ("pinned" in r) {
 		if (!!it.pinned !== r.was) throw new InvalidInput(`${quoted(it)}'s Pinned changed again since.`);
 		engine.update(it.id, { pinned: r.pinned }, r.pinned ? `Pinned at ${it.state.installed} (reverted)` : "Unpinned (reverted)", by);

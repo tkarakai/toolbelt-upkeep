@@ -12,7 +12,7 @@ import { createUpkeep } from "../plugin";
 import type { Candidate, Item, Provider } from "../lib/types";
 import { PROVIDERS } from "../providers";
 import { customCandidate, recipeHash } from "../providers/custom";
-import { ACTIONS, AUTO_UPDATES_CONFIRM, FORMS } from "../ui";
+import { ACTIONS, AUTO_UPDATES_CONFIRM, FORMS, LINE_ACTIONS, SAFE_LINE } from "../ui";
 import { code, commandLine, PREVIEWED } from "../preview";
 
 const root = mkdtempSync(join(tmpdir(), "upkeep-plugin-"));
@@ -116,9 +116,9 @@ test("every screen, dialog and run card renders with declared ids only, for the 
 	const unreviewed = { ...customCandidate({ name: "Unreviewed recipe", version: "echo 1", latest: "echo 1", update: "true" }), addedAt: now, policy: "notify" as const, state: { outdated: false, nextAt: now + 86_400_000, failures: 0 } };
 	const candidate: Candidate = { id: "fake:new", provider: "fake", ref: "new", name: "new", kind: "package", identity: "fake:new", data: {}, installed: "1" };
 	const { host, engine } = await start([up, major, blocked, done, reviewedRecipe, unreviewed], [candidate, { ...candidate, id: up.id, ref: "minor", name: "minor" }]);
-	const surfaces = ["screen:monitored", "screen:discover", "screen:activity", "screen:settings", "quick"];
+	const surfaces = ["screen:monitored", "screen:discover", "screen:activity", "screen:settings"];
 	for (const s of surfaces) await host.open(s);
-	for (const s of surfaces.filter((s) => s !== "quick")) await host.open(s, `agent:s1:${s.slice(7)}`);
+	for (const s of surfaces) await host.open(s, `agent:s1:${s.slice(7)}`);
 	// Runs: one finished with a card, one running (an update whose fake install waits a moment).
 	await host.event("screen:monitored", "check", { rowId: done.id });
 	const slow = { ...fake, id: "fake", plan: async () => ({ steps: [{ argv: ["/bin/sleep", "0.3"] }], warnings: [] }) };
@@ -339,15 +339,145 @@ test("dialogs belong to their instance, and a run's toast reaches the person unl
 test("navigation comes only from events, to whoever sent them", async () => {
 	const a = fakeItem("a", "1.0.0", "1.0.1");
 	const { host, engine } = await start([a]);
-	await host.open("quick");
-	const r = await host.event("quick", "review", { rowId: a.id });
-	expect(r.navigations).toEqual([{ screen: "monitored", select: a.id }]);
+	// From a screen the dialog opens where the person is; from a line the screen is shown first.
+	await host.open("screen:monitored");
+	expect((await host.event("screen:monitored", "review", { rowId: a.id })).navigations).toEqual([]);
+	await host.event("screen:monitored", "dialog-close");
+	const r = await host.line(SAFE_LINE, "review-safe");
+	expect(r.navigations).toEqual([{ screen: "monitored" }]);
 	await host.event("screen:monitored", "check", { rowId: a.id }, { instance: AGENT, origin: "agent" });
 	await until(() => engine.active().length === 0);
 	// The run's card is on the screen the agent used: Show goes there.
 	const shown = await host.event("toast", "show-run", { run: engine.runs.at(-1)!.id });
 	expect(shown.navigations).toEqual([{ screen: "monitored" }]);
 	expect(host.messages.filter((m) => m.type === "navigate").every((m) => m.type === "navigate" && !!m.event)).toBe(true);
+});
+
+// ── lines: what the menu bar popover and paired devices show ─────────────
+
+test("lines: what waits for the person, end of life, and one line for the ready updates", async () => {
+	const blocked = fakeItem("repo", "1.0.0", "1.1.0", { state: { blocked: "Has local changes" } as Item["state"] });
+	const password = fakeItem("tool", "1.0.0", "1.2.0", { state: { needsAuth: true } as Item["state"] });
+	const past = fakeItem("old", "1.0.0", "1.0.0", { state: { eol: { past: true } } as Item["state"] });
+	const near = fakeItem("aging", "2.0.0", "2.0.0", { state: { eol: { at: new Date(now + 30 * 86_400_000).toISOString().slice(0, 10), past: false } } as Item["state"] });
+	const far = fakeItem("young", "3.0.0", "3.0.0", { state: { eol: { at: new Date(now + 400 * 86_400_000).toISOString().slice(0, 10), past: false } } as Item["state"] });
+	const major = fakeItem("major", "1.0.0", "2.0.0");
+	const safe = ["a", "b", "c", "d", "e", "f", "g"].map((n) => fakeItem(n, "1.0.0", "1.0.1"));
+	const { host } = await start([blocked, password, past, near, far, major, fakeItem("done", "1.0.0", "1.0.0"), ...safe]);
+	const review = { id: "review", label: "Review…", leaves: true };
+	const facts = (installed: string, available?: string) => [{ label: "Installed", value: installed }, ...(available ? [{ label: "Available", value: available }] : []), { label: "Source", value: "Fake provider" }];
+	expect(host.invalid).toEqual([]);
+	expect(host.lines).toEqual([
+		{ id: blocked.id, title: "repo is blocked", reason: "Has local changes", urgency: "waiting", detail: { facts: facts("1.0.0", "1.1.0") }, actions: [review, { id: "skip", label: "Skip this version" }] },
+		{ id: password.id, title: "tool needs your password", reason: "Update available: 1.0.0 → 1.2.0", urgency: "waiting", detail: { facts: facts("1.0.0", "1.2.0") }, actions: [review, { id: "skip", label: "Skip this version" }] },
+		{ id: past.id, title: "old is past its end of life", reason: "End of life: no more security fixes", urgency: "late", detail: { facts: facts("1.0.0") }, actions: [review] },
+		{ id: near.id, title: "aging nears its end of life", reason: `End of life on ${near.state.eol!.at}`, urgency: "later", detail: { facts: facts("2.0.0") }, actions: [review] },
+		{
+			id: SAFE_LINE,
+			title: "7 safe updates are ready",
+			reason: "a, b, c, d +3",
+			urgency: "later",
+			detail: { facts: ["a", "b", "c", "d", "e", "f"].map((label) => ({ label, value: "1.0.0 → 1.0.1" })) },
+			actions: [{ id: "review-safe", label: "Review…", leaves: true }],
+		},
+	]);
+	// Every button is declared, none destructive, and none starts an update.
+	for (const l of host.lines)
+		for (const a of l.actions ?? []) {
+			expect(LINE_ACTIONS.has(a.id)).toBe(true);
+			expect(["view", "write"]).toContain(ACTIONS[a.id].effect);
+		}
+});
+
+test("lines: nothing watched or nothing to do sends none; they follow the data", async () => {
+	const a = fakeItem("a", "1.0.0", "1.0.0");
+	const { host, engine } = await start([a]);
+	expect(host.lines).toEqual([]);
+	writeFileSync(join(root, "a.latest"), "1.0.1");
+	await host.event("screen:monitored", "check", { rowId: a.id });
+	await until(() => engine.active().length === 0);
+	await until(() => host.lines.length === 1);
+	expect(host.lines[0]).toMatchObject({ id: SAFE_LINE, title: "1 safe update is ready", reason: "a", detail: { facts: [{ label: "a", value: "1.0.0 → 1.0.1" }] } });
+	// Updating it (from the screen) takes the line away while it runs and once it's done.
+	await host.event("screen:monitored", "update", { rowId: a.id });
+	await until(() => engine.active().length === 0);
+	await until(() => host.lines.length === 0);
+	expect(readFileSync(join(root, "a.installed"), "utf8")).toBe("1.0.1");
+});
+
+test("lines: Review… shows the Updates screen and opens the review dialog there; nothing runs", async () => {
+	const blocked = fakeItem("repo", "1.0.0", "1.1.0", { state: { blocked: "Has local changes" } as Item["state"] });
+	const safe = fakeItem("safe", "1.0.0", "1.0.1");
+	const { host, engine, dialogs } = await start([blocked, safe]);
+	await host.open("screen:monitored");
+	await host.open("screen:activity");
+	const r = await host.line(blocked.id, "review");
+	expect(r.navigations).toEqual([{ screen: "monitored", select: blocked.id }]);
+	expect(dialogs.get(PERSON)).toMatchObject({ surface: "screen:monitored", kind: "review", review: { itemId: blocked.id } });
+	await until(() => find(host.tree("screen:monitored"), (n) => n.type === "page")?.dialog !== undefined);
+	expect(find(host.tree("screen:activity"), (n) => n.type === "page")?.dialog).toBeUndefined();
+	// The line stays until the data changes: the dialog is where the person finishes.
+	expect(host.lines.map((l) => l.id)).toEqual([blocked.id, SAFE_LINE]);
+
+	const bulk = await host.line(SAFE_LINE, "review-safe");
+	expect(bulk.navigations).toEqual([{ screen: "monitored" }]);
+	expect(dialogs.get(PERSON)).toEqual({ surface: "screen:monitored", kind: "bulk" });
+	expect(JSON.stringify(find(host.tree("screen:monitored"), (n) => n.type === "page")?.dialog)).toContain("update-safe");
+	expect(engine.runs).toHaveLength(0);
+	expect(engine.jobs).toHaveLength(0);
+	expect(readFileSync(join(root, "safe.installed"), "utf8")).toBe("1.0.0");
+});
+
+test("lines: only their own buttons are handled; an update never starts from a line", async () => {
+	const safe = fakeItem("safe", "1.0.0", "1.0.1");
+	const { host, engine } = await start([safe]);
+	for (const [name, payload] of [["update", { rowId: safe.id }], ["update-safe", { rowId: SAFE_LINE }], ["update-many", { rowIds: [safe.id] }], ["check", { rowId: safe.id }], ["rollback", { rowId: safe.id }], ["remove", { rowId: safe.id }]] as const) {
+		expect(LINE_ACTIONS.has(name)).toBe(false);
+		expect((await host.event("lines", name, payload)).handled).toBe(false);
+	}
+	await expect(host.line(SAFE_LINE, "update-safe")).rejects.toThrow("no line");
+	expect(engine.runs).toHaveLength(0);
+	expect(engine.item(safe.id)).toBeDefined();
+	expect(readFileSync(join(root, "safe.installed"), "utf8")).toBe("1.0.0");
+});
+
+test("lines: Skip this version skips in place, with a toast whose Undo takes it back", async () => {
+	const blocked = fakeItem("repo", "1.0.0", "1.1.0", { state: { blocked: "Has local changes" } as Item["state"] });
+	const other = fakeItem("other", "1.0.0", "2.0.0");
+	const { host, engine, dialogs } = await start([blocked, other]);
+	// A review dialog open for another item: the line's skip is the line's item, and the dialog stays.
+	await host.open("screen:monitored");
+	await host.event("screen:monitored", "review", { rowId: other.id });
+	const r = await host.line(blocked.id, "skip");
+	expect(r.navigations).toEqual([]);
+	expect(engine.item(blocked.id)!.skip).toBe("1.1.0");
+	expect(engine.item(other.id)!.skip).toBeUndefined();
+	expect(dialogs.get(PERSON)).toMatchObject({ kind: "review", review: { itemId: other.id } });
+	expect(r.records).toEqual([{ row: blocked.id, field: "Skipped version", from: "none", to: "1.1.0", revert: { skip: null, was: "1.1.0" } }]);
+	expect(r.toasts).toHaveLength(1);
+	expect(r.toasts[0]).toMatchObject({ text: "Skipped repo 1.1.0", action: { id: "unskip", label: "Undo", payload: { rowId: blocked.id, skip: null, was: "1.1.0" } } });
+	expect(host.lines).toEqual([]);
+
+	const undo = await host.event("toast", "unskip", r.toasts[0].action!.payload);
+	expect(engine.item(blocked.id)!.skip).toBeUndefined();
+	expect(undo.records).toEqual([{ row: blocked.id, field: "Skipped version", from: "1.1.0", to: "none", revert: { skip: "1.1.0", was: null } }]);
+	expect(undo.toasts.map((t) => t.text)).toEqual(["repo 1.1.0 is offered again"]);
+	expect(engine.audit.at(-1)).toMatchObject({ event: "changed", item: blocked.id, by: "you", text: "Offers version 1.1.0 again (undone)" });
+	expect(host.lines.map((l) => l.id)).toEqual([blocked.id]);
+
+	// Undo twice, after the skip changed, for an item that's gone, or from an agent: refused, nothing changes.
+	expect(await host.event("toast", "unskip", r.toasts[0].action!.payload)).toMatchObject({ error: "“repo”'s Skipped version changed again since.", records: [] });
+	await host.event("screen:monitored", "dialog-close");
+	const again = await host.event("screen:monitored", "skip", { rowId: blocked.id });
+	expect(again.toasts[0]).toMatchObject({ text: "Skipped repo 1.1.0", action: { id: "unskip" } });
+	expect((await host.event("toast", "unskip", again.toasts[0].action!.payload, { instance: AGENT, origin: "agent" })).handled).toBe(false);
+	expect((await host.event("toast", "unskip", { rowId: blocked.id, was: 3 })).handled).toBe(false);
+	expect(engine.item(blocked.id)!.skip).toBe("1.1.0");
+	// An agent's skip sends the person no toast.
+	await host.event("toast", "unskip", again.toasts[0].action!.payload);
+	expect((await host.event("screen:monitored", "skip", { rowId: blocked.id }, { instance: AGENT, origin: "agent" })).toasts).toEqual([]);
+	engine.remove(blocked.id, "you");
+	expect(await host.event("toast", "unskip", again.toasts[0].action!.payload)).toMatchObject({ error: "That item isn't watched any more", records: [] });
 });
 
 // ── approval previews: what an agent's update, rollback or cancel would do ─

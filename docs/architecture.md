@@ -15,10 +15,10 @@ capabilities, surfaces and agent access. SDK build version is diagnostic rather 
 host-version match.
 
 The stable plugin id is `upkeep`. Screens are `monitored` (titled Updates), `discover`,
-`activity` and `settings`, with a `quick` surface for the menu bar. The former `queue` screen was
+`activity` and `settings`; the menu bar popover shows Upkeep's lines (below). The former `queue` screen was
 removed; running work is the top of Activity. `plugin.ts` (`createUpkeep`) handles lifecycle and
 events and connects the SDK to Store and Engine; `index.ts` runs it with the SDK's `dataDir()`. `ui.ts` builds the screen trees, action keys, forms, run cards,
-review/bulk/log/history dialogs and quick view.
+review/bulk/log/history dialogs and the lines.
 
 Each screen's search and filters are an SDK *view*, declared in `VIEWS` (`ui.ts`): Updates has
 search and the `kind` filter, Discover search, Activity search and the `what`/`by` filters, all
@@ -85,8 +85,9 @@ event) to open the outcome. A single status function (`statusOf`) decides an ite
 and actions; `reviewReason`/`updateActionFor` keep row confirmations consistent with bulk
 eligibility. Scans store a comparison with the previous scan (`ScanDiff`) in `cache/discovered.json`.
 
-Required capabilities are `ui.core`, `ui.action-key`, `ui.split-action`, `navigate` and
-`lifecycle`. `toolbelt.json` declares
+Required capabilities are `ui.core`, `ui.action-key`, `ui.split-action`, `ui.lines`, `navigate`
+and `lifecycle`; `ui.toast-key` is optional (⌘Z on the skip toast's Undo). ToolBelt 0.20.0 or
+newer is required. `toolbelt.json` declares
 supported host/Bun ranges, macOS targets and data schema support. The package bundles its
 JavaScript dependencies and uses host-provided runtime paths, not sibling checkouts.
 
@@ -98,7 +99,7 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | `plugin.ts` | SDK lifecycle, surfaces, per-instance dialogs, event dispatch and review/confirmation flows |
 | `preview.ts` | Approval previews: what an agent's update, rollback or cancel would run, without running anything |
 | `records.ts` | Per-record history: what each change to Upkeep's own settings did (`ctx.recorded`) and reverting it (`onRevert`) |
-| `ui.ts` | Action and form declarations, declarative screens, tables, dialogs, quick view and action shortcuts |
+| `ui.ts` | Action and form declarations, declarative screens, tables, dialogs, lines and action shortcuts |
 | `lib/engine.ts` | Queue, runs and summaries, scan comparison, scheduling, safety policy, update/check/rollback orchestration and audit |
 | `lib/store.ts` | Managed JSON files, audit rotation and per-job logs |
 | `lib/types.ts` | Items, providers, plans, steps and execution context |
@@ -139,6 +140,28 @@ showing marketing version plus build number, so a build-only update retains its 
 An update plan is shown before execution, and the installed version is checked afterwards.
 Provider rollback is an explicit provider operation; it is not a promise to undo all external
 changes or interrupted commands.
+
+## Lines
+
+`lines(engine)` in `ui.ts` builds what ToolBelt shows for Upkeep in the menu bar popover, on
+paired devices and to agents (`ctx.lines`, capability `ui.lines`). `plugin.ts` sends them at
+start, wherever it sets the badge, and after each event or revert, only when they changed.
+
+| Line | Urgency | Buttons |
+| --- | --- | --- |
+| An item with an update that is blocked or needs the password (`engine.needsYou()`), id = item id | `waiting` | Review… (`review`, leaves), Skip this version (`skip`) |
+| An item past its end of life, or within 180 days of it, id = item id | `late` when past, else `later` | Review… (`review`, leaves) |
+| One line when updates are ready (`bulkUpdatable`), id `safe-updates` | `later` | Review… (`review-safe`, leaves) |
+
+Items being updated or rolled back have no line. No update runs from a line: events with surface
+`lines` are handled only for the ids in `LINE_ACTIONS` (`review`, `skip`, `review-safe`), and any
+other is refused. `review` and `review-safe` call `navigate("monitored", …)` and open their dialog
+for the person's instance on the Updates screen (a dialog is drawn only on the screen it names),
+so updating is always the dialog's own button there. `skip` from a line skips the line's item
+whatever dialog is open. Every person's skip answers with a toast ("Skipped <name> <version>")
+whose Undo sends `unskip` (person only): it puts the skip back through the same code as reverting
+the skip's record, refuses if the skip changed since, and records the change; the first record
+stays in the history.
 
 ## History
 
