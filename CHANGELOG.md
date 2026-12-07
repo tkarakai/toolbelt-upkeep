@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.7.0 — 2026-12-07
 - ToolBelt's menu bar popover (ToolBelt 0.20.0 or newer, now required) lists what Upkeep has for
   you, in place of the quick view: each update that is blocked or needs your password, with
   **Review…** and **Skip this version**; software past or near its end of life, with
