@@ -6,8 +6,8 @@
 // the screen, a pulsing dot on the row, the review dialog turning into a live log) and ends
 // with one summary of what changed. Activity is the one timeline: what's running now on top,
 // then history, one entry per run with its jobs inside.
-import type { Action, ActionDeclaration, Dialog, Filter, FormDeclaration, GroupLabel, LogLine, Node, Row, Tone, View, ViewDeclaration } from "@toolbelt/sdk";
-import { PERSON, relative } from "@toolbelt/sdk";
+import type { Action, ActionDeclaration, Dialog, Filter, FormDeclaration, GroupLabel, Line, LineAction, LogLine, Node, Row, Tone, View, ViewDeclaration } from "@toolbelt/sdk";
+import { LINE_LIMITS, PERSON, relative } from "@toolbelt/sdk";
 import { bulkUpdatable, hasUpdate, runnable, stepOf, type Engine, type Job, type Run } from "./lib/engine";
 import { show, tilde } from "./lib/exec";
 import type { AuditEntry } from "./lib/store";
@@ -51,6 +51,8 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	"check-many": { effect: "write", describe: "Only reads: asks for the newest versions and records them" },
 	"check-all": { effect: "write", describe: "Only reads: checks every watched item" },
 	skip: { effect: "write", revert: true, describe: "Stops offering this version; newer ones are offered again" },
+	// The Undo button of the toast that answers a skip: the person's only.
+	unskip: { effect: "write", revert: true, agent: false, describe: "Takes a skip back: the version is offered again" },
 	pin: { effect: "write", revert: true, describe: "Keeps this version: updates are shown but not offered" },
 	unpin: { effect: "write", revert: true },
 	remove: { effect: "destructive", revert: true, describe: "Stops watching: forgets the item's settings and recipe. Nothing is uninstalled" },
@@ -709,54 +711,60 @@ export const RESTORE_NOTE =
 
 export const AUTO_UPDATES_CONFIRM = "Allow automatic updates? From now on, Upkeep installs updates on its own schedule, without asking, for each item whose policy isn't “Notify only”. Updates that need a password, quit an app, update in their own app or are your own commands still never run on their own.";
 
-// ── quick view ───────────────────────────────────────────────────────────
-export function quick(engine: Engine): Node {
-	if (!engine.items.length) return { type: "empty", title: "Nothing watched yet", description: "Open Upkeep › Discover to choose what to keep up to date.", icon: "radar" };
-	const updates = engine.updates();
-	const safe = updates.filter(bulkUpdatable);
-	const next = engine.nextCheck();
-	const mine = engine.runs.filter((r) => r.by !== "schedule" && !r.dismissedIn?.includes(PERSON) && (!r.endedAt || Date.now() - r.endedAt < RUN_VISIBLE_MS)).slice(-1);
-	const running = engine.jobs.filter((j) => j.state === "running");
-	const attention = engine.items.filter((it) => statusOf(engine, it).section === "attention").length;
-	const children: Node[] = [
-		{
-			type: "stats",
-			items: [
-				{ label: "Updates", value: String(updates.length), tone: updates.length ? "warning" : "success" },
-				{ label: "Need you", value: String(attention), tone: attention ? "warning" : undefined },
-				running.length ? { label: "Now", value: `${running.length} running` } : { label: "Next check", value: "—", at: next },
-			],
-		},
-	];
-	for (const r of mine) {
-		const jobs = engine.jobsOf(r);
-		const done = jobs.filter((j) => !active(j)).length;
-		children.push(
-			r.endedAt
-				? { type: "text", text: `${r.title}: ${r.summary?.text ?? "finished"}`, tone: r.summary?.tone === "danger" ? "danger" : r.summary?.tone === "warning" ? "warning" : "muted" }
-				: { type: "progress", label: `${r.title}${jobs.length > 1 ? ` · ${done} of ${jobs.length}` : ""}`, value: jobs.length > 1 ? done / jobs.length : undefined, at: r.startedAt },
-		);
+// ── lines: what Upkeep has for the person right now (the menu bar popover, paired devices) ──
+/** The id of the one line that stands for every ready update: it has no row of its own. */
+export const SAFE_LINE = "safe-updates";
+/** The only actions a line offers. Nothing that runs an update: `review` and `review-safe` open their dialog on the Updates screen. */
+export const LINE_ACTIONS = new Set(["review", "skip", "review-safe"]);
+/** An end of life this near is worth a line (the same window as the row's EOL chip). */
+const EOL_SOON_MS = 180 * 86_400_000;
+
+const REVIEW_LINE: LineAction = { id: "review", label: "Review…", leaves: true };
+const versionFacts = (it: Item) => [
+	{ label: "Installed", value: it.state.installed ?? "unknown" },
+	...(it.state.outdated && it.state.latest ? [{ label: "Available", value: it.state.latest }] : []),
+	{ label: "Source", value: provider(it.provider)?.label ?? it.provider },
+];
+const eolText = (it: Item) => (it.state.eol?.past ? "End of life: no more security fixes" : `End of life on ${it.state.eol?.at}`);
+
+/**
+ * Updates that wait for the person (blocked, or needing the password), software at or near its end
+ * of life, and one line for the updates that are ready. Items being updated or rolled back are
+ * left out: their progress is on the Updates screen. Line ids are item ids, as the Updates table's rows.
+ */
+export function lines(engine: Engine): Line[] {
+	const idle = (it: Item) => {
+		const job = jobFor(engine, it.id);
+		return !job || job.type === "check";
+	};
+	const out: Line[] = [];
+	const waiting = engine.needsYou().filter(idle);
+	for (const it of waiting) {
+		const s = it.state;
+		out.push({
+			id: it.id,
+			title: s.needsAuth ? `${it.name} needs your password` : `${it.name} is blocked`,
+			reason: s.blocked ?? `Update available: ${s.installed} → ${s.latest}`,
+			urgency: "waiting",
+			detail: { ...(s.eol?.past || s.eol?.at ? { note: eolText(it) } : {}), facts: versionFacts(it) },
+			actions: [REVIEW_LINE, { id: "skip", label: "Skip this version" }],
+		});
 	}
-	if (safe.length && !mine.some((r) => !r.endedAt))
-		children.push({ type: "card", id: "safe", title: `${plural(safe.length, "update")} ready`, description: safe.map((i) => i.name).slice(0, 4).join(", ") + (safe.length > 4 ? ` +${safe.length - 4}` : ""), actions: [{ id: "update-safe", label: `Update ${safe.length}`, icon: "download", primary: true, menu: [{ id: "review-safe", label: "Review them first…", icon: "file-search" }] }], children: [] });
-	children.push({
-		type: "list",
-		id: "updates",
-		items: updates.slice(0, 8).map((it) => {
-			const st = statusOf(engine, it);
-			const busy = st.section === "busy";
-			return {
-				id: it.id,
-				title: it.name,
-				subtitle: busy ? st.text : `${it.state.installed} → ${it.state.latest}${st.section === "attention" ? ` · ${st.text}` : st.section === "review" ? ` · ${reviewReason(it)}` : ""}`,
-				dot: { color: busy ? "info" : it.state.eol?.past ? "danger" : "warning", pulse: busy } as const,
-				icon: appIcon(it),
-				actions: busy || it.state.blocked ? [{ id: "review", label: "Open", icon: "external-link" }] : [{ ...UPDATE_ACTIONS.find((a) => a.id === updateActionFor(it))!, inline: undefined, primary: undefined, key: undefined }],
-			};
-		}),
-		empty: { title: "Everything is up to date", icon: "circle-check" },
-	});
-	return { type: "stack", gap: 3, children };
+	const ending = engine.items.filter((it) => idle(it) && !waiting.includes(it) && (it.state.eol?.past || (it.state.eol?.at && Date.parse(it.state.eol.at) - Date.now() < EOL_SOON_MS)));
+	for (const it of [...ending.filter((i) => i.state.eol!.past), ...ending.filter((i) => !i.state.eol!.past)])
+		out.push({ id: it.id, title: `${it.name} ${it.state.eol!.past ? "is past its end of life" : "nears its end of life"}`, reason: eolText(it), urgency: it.state.eol!.past ? "late" : "later", detail: { facts: versionFacts(it) }, actions: [REVIEW_LINE] });
+	const safe = engine.updates().filter((it) => bulkUpdatable(it) && idle(it));
+	const kept = out.slice(0, LINE_LIMITS.lines - (safe.length ? 1 : 0));
+	if (safe.length)
+		kept.push({
+			id: SAFE_LINE,
+			title: safe.length === 1 ? "1 safe update is ready" : `${safe.length} safe updates are ready`,
+			reason: safe.map((i) => i.name).slice(0, 4).join(", ") + (safe.length > 4 ? ` +${safe.length - 4}` : ""),
+			urgency: "later",
+			detail: { facts: safe.slice(0, LINE_LIMITS.facts).map((i) => ({ label: i.name, value: `${i.state.installed} → ${i.state.latest}` })) },
+			actions: [{ id: "review-safe", label: "Review…", leaves: true }],
+		});
+	return kept;
 }
 
 // ── dialogs ──────────────────────────────────────────────────────────────

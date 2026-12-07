@@ -87,7 +87,7 @@ test("declarations: snapshots leave out the scan cache and the sandbox; only set
 	expect(host.history).toEqual({ exclude: ["cache", "sandbox"] });
 	expect(host.history).toEqual(HISTORY);
 	const revertible = Object.keys(ACTIONS).filter((id) => host.revertible(id)).sort();
-	expect(revertible).toEqual(["auto-updates-on", "monitor", "monitor-many", "monitor-new", "pin", "recipe-save", "remove", "remove-many", "skip", "unpin"]);
+	expect(revertible).toEqual(["auto-updates-on", "monitor", "monitor-many", "monitor-new", "pin", "recipe-save", "remove", "remove-many", "skip", "unpin", "unskip"]);
 	// Nothing that runs commands or reaches software: ToolBelt never reverts those either.
 	for (const id of revertible) expect(ACTIONS[id].effect).not.toBe("external");
 	for (const id of ["auto-updates-off", "recipe-approve", "check", "check-all", "scan"]) expect(host.revertible(id)).toBe(false);

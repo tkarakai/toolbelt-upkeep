@@ -50,8 +50,8 @@ async function launch(mode: "active" | "probe" = "active", extraEnv: Record<stri
  })();
  send({ type: "hello", protocol: PROTOCOL_VERSION, plugin: { id: "upkeep" }, host: { name: "contract-test", version: "0.1.0" } });
  await until(() => messages.some((m) => m.type === "ready"));
- for (const surface of ["monitored", "discover", "activity", "settings"].map((s) => `screen:${s}`).concat("quick")) send({ type: "open", surface, instance: PERSON });
- await until(() => trees.size === 5);
+ for (const surface of ["monitored", "discover", "activity", "settings"].map((s) => `screen:${s}`)) send({ type: "open", surface, instance: PERSON });
+ await until(() => trees.size === 4);
 }
 async function stop() {
  if (!child) return;
@@ -177,7 +177,7 @@ test("staged probe renders but never polls due items or accepts external jobs", 
  writeFileSync(shell, '#!/bin/sh\nexec /usr/bin/touch "$UPKEEP_SHELL_MARKER"\n'); chmodSync(shell, 0o700);
  const shellEnv = { SHELL: shell, UPKEEP_SHELL_MARKER: marker };
  await launch("probe", shellEnv);
- expect(trees.size).toBe(5);
+ expect(trees.size).toBe(4);
  event("screen:monitored", "check-all");
  // Beyond the normal three-second startup tick: every item is intentionally overdue.
  await Bun.sleep(3200);

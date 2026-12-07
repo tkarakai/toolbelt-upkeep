@@ -19,7 +19,11 @@ Plugin code runs with your user privileges; process isolation is not a security 
 - **Activity** shows what's running now (live logs, cancellation) above the audit history, one
   entry per run with its items inside.
 - **Settings** controls checking, automatic-update policy, discovery folders and custom recipes.
-  The menu-bar quick view summarizes updates and items needing attention.
+- **In ToolBelt's menu bar popover** (and "For you" on a paired device) Upkeep lists what it has
+  for you: each update that is blocked or needs your password (**Review…**, **Skip this
+  version**), software at or near its end of life (**Review…**), and one line when safe updates
+  are ready (**Review…**). Review… opens the Updates screen with the review dialog; no update
+  starts from the popover. Skipping there says what it skipped, with **Undo**.
 
 Search and filters are the same on every screen and ToolBelt remembers them. AI agents can read
 Upkeep through ToolBelt, each with its own search and filters, and act on it as you would, in a
@@ -81,8 +85,8 @@ Sparkle, Node.js, Bun and npm software saved in `<data>/sandbox/world.json` (wit
 a major upgrade, an app that updates itself and up-to-date items); custom recipes run only in
 `<data>/sandbox/scratch`, confined by macOS `sandbox-exec` (no network, no writes elsewhere, only
 programs from `/bin` and `/usr/bin`); every other command is refused and the network is off. Delete
-`<data>/sandbox/` (or use **Reset data…**) to start the fakes over. Check every screen and quick
-view, dialogs, keyboard shortcuts, themes, narrow layouts, zoom and lifecycle diagnostics. Never
+`<data>/sandbox/` (or use **Reset data…**) to start the fakes over. Check every screen, the
+lines in the menu bar popover, dialogs, keyboard shortcuts, themes, narrow layouts, zoom and lifecycle diagnostics. Never
 exercise updates against installed software or the person's working repositories.
 
 The test suite covers provider/version policy, engine safety and persistence, migration,
