@@ -77,7 +77,11 @@ Toolbelt owns renderer selection, scroll and other immediate UI state.
 
 Every request is a *run* (`Engine.startRun`/`batch`): a scan, "check all", a batch of updates, one
 update or one scheduled tick. Its jobs carry the run id, and when the last one ends the engine
-summarizes it (`summarize`) and, for runs of several jobs, records one `run` audit entry. The
+summarizes it (`summarize`) and, for runs of several jobs or with quiet checks, records one
+`run` audit entry. A scheduled check is *quiet* (`Job.quiet`) when it changes nothing about its
+item (same installed and latest version, same block, no earlier failure) or fails with the same
+error as last time: it records no `check` entry and its log file is deleted when it ends; the
+run entry counts it in `detail.quiet` (`detail.jobs` is the run's size). The
 surface that started a run shows a card with its progress and outcome; rows show a pulsing
 status dot; the review dialog follows an update it started. When the card isn't in view, a
 toast offers **Show**, which uses SDK navigation (allowed by the host only right after a user
@@ -101,7 +105,7 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | `records.ts` | Per-record history: what each change to Upkeep's own settings did (`ctx.recorded`) and reverting it (`onRevert`) |
 | `ui.ts` | Action and form declarations, declarative screens, tables, dialogs, lines and action shortcuts |
 | `lib/engine.ts` | Queue, runs and summaries, scan comparison, scheduling, safety policy, update/check/rollback orchestration and audit |
-| `lib/store.ts` | Managed JSON files, audit rotation and per-job logs |
+| `lib/store.ts` | Managed JSON files, audit rotation, retention and per-job logs |
 | `lib/types.ts` | Items, providers, plans, steps and execution context |
 | `lib/exec.ts` | PATH discovery, direct command execution, streaming, timeouts and cancellation |
 | `lib/version.ts`, `lib/notes.ts` | Version/channel policy and release-note parsing |
@@ -133,6 +137,21 @@ subsequent ticks every 30 seconds; the default item interval is six hours. Jobs 
 settings, items, discovered results (with the last scan comparison), audit and logs persist.
 Audit entries may carry an optional `run` id, and runs of several jobs add a `run` entry; both
 are additive to schema 1, and older `started` entries are hidden in Activity.
+
+Activity renders the newest rows within a budget (`ACTIVITY_ROWS` rows, `ACTIVITY_ENTRIES`
+entries counting each run's items, at most 200 items per run) so its tree stays under the host's
+value and frame limits however long the history is; search and filters apply to everything in
+memory (the newest 2,000 entries), and a note says when older rows are hidden.
+`test/retention.test.ts` validates the tree of a long history with the SDK's `validateTree`.
+
+**Retention** (`Store.prune`, `RETENTION`): on the first tick of an active start and then daily
+(`Engine.prune`; never in a probe), the audit log is rewritten atomically without expired
+entries. Routine entries go after 7 days: scheduled checks that found everything up to date or
+said the same as the item's previous check, and summaries of scheduled check runs that were
+all up to date or all quiet. Everything else goes after 90 days. Job logs go when no kept entry
+refers to them (logs no entry refers to, such as a running job's, after two days of no
+writes); rotated `audit-*.jsonl` files go after 90 days, keeping at most two. Pruning is
+idempotent, so an interrupted run is finished by the next.
 
 Items sharing an identity are linked across providers and rechecked after updates. Bulk
 eligibility is shared by the UI and event handler. Sparkle compares bundle versions while

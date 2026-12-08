@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Activity opens again with a long history: it shows the newest 300 rows (search or filter to
+  find older ones) instead of building a screen too big for ToolBelt to show.
+- Scheduled checks that change nothing (or fail the same way again) no longer add an entry and a
+  log file per item; their run's one-line summary records them.
+- Upkeep now cleans up after itself, daily: routine check results are kept for 7 days,
+  everything else in Activity, and job logs, for 90 days; old rotated audit files are deleted.
+  The first cleanup after updating removes most of an existing install's check history and logs.
 - Apple silicon only, like the Toolbelt app: there is no Intel (darwin-x64) package anymore.
 
 ## 0.7.0 — 2026-12-07

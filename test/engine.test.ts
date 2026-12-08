@@ -1,7 +1,7 @@
 // The engine's rules and flows, with real processes against a temporary data folder. Uses a
 // custom recipe (shell commands on a file) so nothing outside the temp folder is touched.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, autoBlocker, backoff, bulkUpdatable, hasUpdate, jitter, planBlocker, scanDiff } from "../lib/engine";
@@ -224,6 +224,53 @@ describe("engine flows", () => {
 		const job = e.enqueue("update", it, "you", "1.1.0")!;
 		await until(() => job.state === "failed");
 		expect(readFileSync(file, "utf8").trim()).toBe("1.0.0");
+	});
+
+	test("a scheduled check that changed nothing leaves only its run's summary", async () => {
+		const { e, file } = setup();
+		const current = customCandidate({ name: "Current", version: `cat '${file}'`, latest: "echo 1.0.0", update: "true" });
+		const [it] = e.add([current], { reviewed: recipeHash(current.data) });
+		await until(() => !!it.state.checkedAt && e.active().length === 0);
+		expect(e.audit.filter((a) => a.event === "check")).toHaveLength(1);
+		it.state.nextAt = 0;
+		e.tick();
+		const job = e.jobs.at(-1)!;
+		expect(job.by).toBe("schedule");
+		await until(() => !!e.runOf(job)?.endedAt);
+		expect(job.quiet).toBe(true);
+		expect(e.audit.filter((a) => a.event === "check")).toHaveLength(1);
+		expect(e.audit.at(-1)).toMatchObject({ event: "run", text: "Scheduled check: Current · Up to date (1.0.0)", by: "schedule", detail: { kind: "check", jobs: "1", quiet: "1" } });
+		expect(existsSync(e.store.logFile(job.id))).toBe(false);
+		// A change is recorded as before.
+		writeFileSync(file, "0.9.0\n");
+		it.state.nextAt = 0;
+		e.tick();
+		const next = e.jobs.at(-1)!;
+		await until(() => !!e.runOf(next)?.endedAt);
+		expect(next.quiet).toBe(false);
+		expect(e.audit.filter((a) => a.event === "check").at(-1)).toMatchObject({ job: next.id, by: "schedule" });
+		expect(existsSync(e.store.logFile(next.id))).toBe(true);
+	});
+
+	test("a scheduled check that fails the same way again is quiet", async () => {
+		const { e, file } = setup();
+		const broken = customCandidate({ name: "Broken", version: `cat '${file}'`, latest: "echo offline >&2; exit 3", update: "true" });
+		const [it] = e.add([broken], { reviewed: recipeHash(broken.data) });
+		await until(() => !!it.state.checkedAt && e.active().length === 0);
+		const failures = () => e.audit.filter((a) => a.event === "check" && a.tone === "danger");
+		expect(failures()).toHaveLength(1);
+		// The same error as the check you started, twice on schedule: both quiet.
+		for (let n = 0; n < 2; n++) {
+			it.state.nextAt = 0;
+			e.tick();
+			const job = e.jobs.at(-1)!;
+			await until(() => !!e.runOf(job)?.endedAt);
+			expect(job.state).toBe("failed");
+			expect(job.quiet).toBe(true);
+			expect(existsSync(e.store.logFile(job.id))).toBe(false);
+		}
+		expect(failures()).toHaveLength(1);
+		expect(e.audit.at(-1)).toMatchObject({ event: "run", tone: "muted", detail: { quiet: "1" } });
 	});
 
 	test("a scheduled check never updates your own commands, even with everything on", async () => {

@@ -17,7 +17,8 @@ Plugin code runs with your user privileges; process isolation is not a security 
 - **Discover** scans only when asked and shows what's new, gone or changed since the last scan,
   including watched items it no longer finds. Stop watching never uninstalls software.
 - **Activity** shows what's running now (live logs, cancellation) above the audit history, one
-  entry per run with its items inside.
+  entry per run with its items inside. Scheduled checks that change nothing are summarized
+  without logs; routine entries are kept for 7 days, everything else for 90.
 - **Settings** controls checking, automatic-update policy, discovery folders and custom recipes.
 - **In ToolBelt's menu bar popover** (and "For you" on a paired device) Upkeep lists what it has
   for you: each update that is blocked or needs your password (**Review…**, **Skip this

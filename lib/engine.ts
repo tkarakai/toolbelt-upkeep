@@ -40,6 +40,9 @@ export type Job = {
 	before?: { update: boolean; latest?: string };
 	/** Checks: what this check found. */
 	found?: "new-update" | "update" | "ok" | "held";
+	/** A scheduled check that changed nothing (or failed the same way again): no audit entry
+	 *  of its own and no log file once it ends; its run's summary entry records it. */
+	quiet?: boolean;
 };
 
 /**
@@ -131,6 +134,7 @@ export class Engine {
 	private timer?: ReturnType<typeof setInterval>;
 	private initialTick?: ReturnType<typeof setTimeout>;
 	private quiescing = false;
+	private prunedAt = 0;
 	readonly askpass: string;
 
 	constructor(
@@ -332,6 +336,10 @@ export class Engine {
 		j.tone = tone;
 		j.endedAt = Date.now();
 		this.log(j, result, tone === "danger" ? "danger" : tone === "success" ? "success" : "muted");
+		if (j.quiet)
+			try {
+				this.store.removeLog(j.id);
+			} catch {}
 		queueMicrotask(() => {
 			this.settle(j.run);
 			this.pump();
@@ -346,7 +354,11 @@ export class Engine {
 		if (jobs.some((j) => j.state === "queued" || j.state === "running")) return;
 		r.endedAt = Date.now();
 		r.summary = summarize(r, jobs, this);
-		if (jobs.length > 1) this.record({ event: "run", text: `${r.title}: ${r.summary.text}`, tone: r.summary.tone, by: r.by, run: r.id, detail: { kind: r.kind, jobs: String(jobs.length) } });
+		// Runs of several jobs record a summary; so does a run with quiet checks, which record
+		// nothing else.
+		const quiet = jobs.filter((j) => j.quiet).length;
+		const what = jobs.length === 1 && jobs[0].itemId ? `${this.item(jobs[0].itemId)?.name ?? jobs[0].title} · ` : "";
+		if (jobs.length > 1 || quiet) this.record({ event: "run", text: `${r.title}: ${what}${r.summary.text}`, tone: jobs.length === 1 && quiet ? "muted" : r.summary.tone, by: r.by, run: r.id, detail: { kind: r.kind, jobs: String(jobs.length), ...(quiet ? { quiet: String(quiet) } : {}) } });
 		this.changed();
 		this.onRunDone?.(r);
 	}
@@ -440,18 +452,21 @@ export class Engine {
 		if (!p) throw new Error(`Unknown provider ${it.provider}`);
 		const started = Date.now();
 		j.before = { update: hasUpdate(it), latest: it.state.latest };
+		const was = { installed: it.state.installed, failing: it.state.failures > 0 || !!it.state.error, blocked: it.state.blocked };
 		let res: Check;
 		try {
 			res = await p.check(it, this.ctx(j));
 		} catch (e) {
 			if (j.abort.signal.aborted) throw e;
+			// The same failure again, on schedule, is quiet too.
+			j.quiet = j.by === "schedule" && it.state.error === (e as Error).message;
 			it.state.failures++;
 			it.state.error = (e as Error).message;
 			it.state.checkedAt = Date.now();
 			it.state.checkMs = Date.now() - started;
 			it.state.nextAt = Date.now() + backoff(it.state.failures, this.interval(it));
 			this.save();
-			this.record({ event: "check", item: it.id, name: it.name, text: `Check failed: ${it.state.error}`, tone: "danger", job: j.id, by: j.by });
+			if (!j.quiet) this.record({ event: "check", item: it.id, name: it.name, text: `Check failed: ${it.state.error}`, tone: "danger", job: j.id, by: j.by });
 			throw e;
 		}
 		this.applyCheck(it, res, started);
@@ -461,7 +476,9 @@ export class Engine {
 		j.result = text + (s.eol?.past ? " · end of life" : "");
 		j.tone = tone;
 		j.found = hasUpdate(it) ? (j.before!.update && j.before!.latest === s.latest ? "update" : "new-update") : s.outdated ? "held" : "ok";
-		this.record({ event: "check", item: it.id, name: it.name, text: j.result, tone, job: j.id, by: j.by, detail: { installed: s.installed ?? "", latest: s.latest ?? "", took: `${s.checkMs} ms` } });
+		// A scheduled check that changed nothing about the item isn't worth an entry of its own.
+		j.quiet = j.by === "schedule" && !was.failing && was.installed === s.installed && j.before!.latest === s.latest && was.blocked === s.blocked;
+		if (!j.quiet) this.record({ event: "check", item: it.id, name: it.name, text: j.result, tone, job: j.id, by: j.by, detail: { installed: s.installed ?? "", latest: s.latest ?? "", took: `${s.checkMs} ms` } });
 		// A scheduled check that found an update may start an automatic one.
 		if (j.by === "schedule" && hasUpdate(it)) {
 			const why = autoBlocker(it, this.settings, { onAC: await onAC(), hour: new Date().getHours() });
@@ -645,8 +662,23 @@ export class Engine {
 
 	// ── schedule ──────────────────────────────────────────────────────────
 	tick(now = Date.now()) {
+		this.prune();
 		const due = this.items.filter((it) => it.state.nextAt <= now && runnable(it));
 		if (due.length) this.batch("check", due, "schedule", "Scheduled check");
+	}
+
+	/** Apply the audit and log retention, at most once a day (and on the first tick). */
+	prune(force = false) {
+		const now = Date.now();
+		if (this.quiescing || (!force && now - this.prunedAt < 86_400_000)) return;
+		this.prunedAt = now;
+		try {
+			const out = this.store.prune(now);
+			if (out.entries) this.audit = this.store.recentAudit();
+			if (out.entries || out.logs || out.rotated) console.error(`upkeep: retention removed ${out.entries} audit entries, ${out.logs} job logs, ${out.rotated} old audit files`);
+		} catch (err) {
+			console.error("upkeep: can't apply retention:", err);
+		}
 	}
 
 	nextCheck = () => this.items.filter(runnable).reduce<number | undefined>((m, it) => (m === undefined || it.state.nextAt < m ? it.state.nextAt : m), undefined);

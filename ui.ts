@@ -10,7 +10,7 @@ import type { Action, ActionDeclaration, Dialog, Filter, FormDeclaration, GroupL
 import { LINE_LIMITS, PERSON, relative } from "@toolbelt/sdk";
 import { bulkUpdatable, hasUpdate, runnable, stepOf, type Engine, type Job, type Run } from "./lib/engine";
 import { show, tilde } from "./lib/exec";
-import type { AuditEntry } from "./lib/store";
+import { RETENTION, type AuditEntry } from "./lib/store";
 import { KIND_LABEL, POLICY_LABEL, type Candidate, type Item, type Kind, type Note, type Plan } from "./lib/types";
 import { isPrerelease } from "./lib/version";
 import { provider, providers } from "./providers";
@@ -571,6 +571,11 @@ function entryRow(engine: Engine, e: AuditEntry): Row {
 	};
 }
 
+/** At most this many Activity rows, and entries counting each run's items, are shown. */
+export const ACTIVITY_ROWS = 300;
+export const ACTIVITY_ENTRIES = 800;
+const RUN_CHILDREN = 200;
+
 export function activity(engine: Engine, surface: string, view: View, dialogs: Dialogs): Node {
 	const q = view.search;
 	const what = selected(view, "what");
@@ -585,12 +590,21 @@ export function activity(engine: Engine, surface: string, view: View, dialogs: D
 		else top.push(e);
 	}
 	const keep = (e: AuditEntry, kids: AuditEntry[] = []) => (!what.length || what.includes(whatOf(e))) && (!by.length || (e.by && by.includes(e.by))) && (matches(q, e.name, e.text, EVENT[e.event], e.by) || kids.some((k) => matches(q, k.name, k.text)));
-	const rows: Row[] = top
-		.filter((e) => keep(e, e.event === "run" ? children.get(e.run!) : undefined))
-		.reverse()
+	const matching = top.filter((e) => keep(e, e.event === "run" ? children.get(e.run!) : undefined)).reverse();
+	// The newest rows within the screen's budget (ToolBelt refuses trees over its size limit):
+	// older ones are found by searching or filtering.
+	const shown: AuditEntry[] = [];
+	let budget = ACTIVITY_ENTRIES;
+	for (const e of matching) {
+		const cost = 1 + Math.min(children.get(e.run!)?.length ?? 0, RUN_CHILDREN);
+		if (shown.length >= ACTIVITY_ROWS || (cost > budget && shown.length)) break;
+		shown.push(e);
+		budget -= cost;
+	}
+	const rows: Row[] = shown
 		.map((e) => {
 			if (e.event !== "run") return entryRow(engine, e);
-			const kids = (children.get(e.run!) ?? []).slice().reverse();
+			const kids = (children.get(e.run!) ?? []).slice(-RUN_CHILDREN).reverse();
 			const [title, ...rest] = e.text.split(": ");
 			const bad = kids.filter((k) => k.tone === "danger" || k.tone === "warning");
 			return {
@@ -598,7 +612,7 @@ export function activity(engine: Engine, surface: string, view: View, dialogs: D
 				group: day(e.at),
 				open: bad.length > 0 && Date.now() - e.at < 86_400_000,
 				cells: {
-					what: { text: title, sub: rest.join(": "), dot: e.tone, chips: [plural(kids.length, "item")] },
+					what: { text: title, sub: rest.join(": "), dot: e.tone, chips: [plural(Number(e.detail?.jobs) || kids.length, "item")] },
 					by: { text: e.by ? BY[e.by] : "", tone: "muted" },
 					at: { text: "", at: e.at, tone: "muted" },
 				},
@@ -631,8 +645,9 @@ export function activity(engine: Engine, surface: string, view: View, dialogs: D
 				],
 				rows,
 				actions: [{ id: "log", key: "l", label: "Show log", icon: "scroll-text", inline: true }],
-				empty: { title: q || what.length || by.length ? "Nothing matches" : "No activity yet", description: "Every scan, check, update and setting change is recorded here.", icon: "clock" },
+				empty: { title: q || what.length || by.length ? "Nothing matches" : "No activity yet", description: "Scans, checks, updates and setting changes are recorded here.", icon: "clock" },
 			},
+			...(matching.length > shown.length ? [{ type: "text" as const, text: `Showing the newest ${shown.length} of ${matching.length}. Search or filter to find older ones.`, tone: "muted" as const }] : []),
 		],
 	});
 }
@@ -698,7 +713,7 @@ export function settingsScreen(engine: Engine, surface: string, view: View, dial
 						]
 					: [{ type: "text", text: "None yet.", tone: "muted" }],
 			},
-			{ type: "text", text: `Data, audit log and job logs: ${tilde(engine.store.dir)}`, tone: "muted" },
+			{ type: "text", text: `Data, audit log and job logs: ${tilde(engine.store.dir)}. Activity and job logs are kept for ${RETENTION.days} days; scheduled checks that found nothing new, for ${RETENTION.routineDays}.`, tone: "muted" },
 			// ToolBelt's History screen restores this folder; say what that can't do.
 			{ type: "text", text: RESTORE_NOTE, tone: "muted" },
 		],
@@ -817,7 +832,7 @@ function dialogNode(engine: Engine, d: OpenDialog, instance: string): Dialog | u
 		case "history": {
 			const it = engine.item(d.itemId);
 			const entries = engine.audit.filter((e) => e.item === d.itemId && e.event !== "started").slice(-200).reverse();
-			return { id: "history", title: `${it?.name ?? "Item"}: history`, description: `${entries.length} events, newest first. Every check and update attempt is recorded.`, wide: true, children: [{ type: "log", id: "history-log", lines: entries.map((e) => ({ at: e.at, text: `${new Date(e.at).toLocaleDateString()}  ${EVENT[e.event].padEnd(9)} ${e.text}${e.by ? `  (${BY[e.by]})` : ""}`, tone: e.tone === "default" || e.tone === "info" ? undefined : e.tone })), empty: "Nothing yet." }] };
+			return { id: "history", title: `${it?.name ?? "Item"}: history`, description: `${entries.length} events, newest first. Every update attempt and every check that found something is recorded; scheduled checks that changed nothing are summarized in Activity.`, wide: true, children: [{ type: "log", id: "history-log", lines: entries.map((e) => ({ at: e.at, text: `${new Date(e.at).toLocaleDateString()}  ${EVENT[e.event].padEnd(9)} ${e.text}${e.by ? `  (${BY[e.by]})` : ""}`, tone: e.tone === "default" || e.tone === "info" ? undefined : e.tone })), empty: "Nothing yet." }] };
 		}
 		case "recipe-review": {
 			const it = engine.item(d.itemId);

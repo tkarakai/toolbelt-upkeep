@@ -1,7 +1,8 @@
 // Upkeep's files in its data folder: items, settings, the last scan's results in `cache/` (JSON,
 // written atomically), the audit log (JSON lines, append-only, rotated) and one log file per job.
+// `prune` keeps the audit log and job logs within `RETENTION`.
 // ToolBelt's snapshots leave `cache/` out (`HISTORY` in plugin.ts): a scan rebuilds it.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Candidate, Item } from "./types";
 
@@ -62,6 +63,24 @@ export type AuditEntry = {
 };
 
 const AUDIT_MAX = 10 * 1024 * 1024;
+const DAY = 86_400_000;
+
+/**
+ * How long the audit log and job logs keep things. Routine results go after a week:
+ * a scheduled check that found everything up to date or the same as its previous check, and
+ * the summary of a scheduled run of such checks. Everything else goes after 90 days. A job's
+ * log goes with its last audit entry; a log no entry refers to (a cancelled check, a job
+ * still running) after two days.
+ */
+export const RETENTION = { routineDays: 7, days: 90, orphanDays: 2, rotatedFiles: 2 };
+
+/** Whether an entry is routine. `repeat`: it says the same as the item's previous check. */
+export const routine = (e: AuditEntry, repeat = false) =>
+	e.by === "schedule" && ((e.event === "check" && (e.tone === "success" || repeat)) || (e.event === "run" && e.detail?.kind === "check" && (e.tone === "success" || (!!e.detail.quiet && e.detail.quiet === e.detail.jobs))));
+/** Whether retention keeps an entry at `now`. */
+export const retained = (e: AuditEntry, now: number, repeat = false) => typeof e.at === "number" && now - e.at < (routine(e, repeat) ? RETENTION.routineDays : RETENTION.days) * DAY;
+
+export type Pruned = { entries: number; logs: number; rotated: number };
 /** The last scan's results: rebuilt by a scan, so snapshots leave the folder out. */
 const DISCOVERED = "cache/discovered.json";
 
@@ -127,7 +146,71 @@ export class Store {
 		}
 	}
 
+	/**
+	 * Apply `RETENTION`: rewrite the audit log without expired entries (atomically), delete
+	 * old rotated audit files and job logs no kept entry refers to. Idempotent: an
+	 * interrupted run leaves a valid audit log and is finished by the next one.
+	 */
+	prune(now = Date.now()): Pruned {
+		const out: Pruned = { entries: 0, logs: 0, rotated: 0 };
+		const file = join(this.dir, "audit.jsonl");
+		const keep = new Set<string>();
+		let text = "";
+		try {
+			text = readFileSync(file, "utf8");
+		} catch {}
+		const lines = text.split("\n").filter(Boolean);
+		const kept: string[] = [];
+		const last = new Map<string, string>();
+		for (const l of lines) {
+			let e: AuditEntry | null = null;
+			try {
+				e = JSON.parse(l) as AuditEntry;
+			} catch {}
+			if (!e) continue;
+			let repeat = false;
+			if (e.event === "check" && e.item) {
+				repeat = last.get(e.item) === e.text;
+				last.set(e.item, e.text);
+			}
+			if (!retained(e, now, repeat)) continue;
+			kept.push(l);
+			if (e.job) keep.add(e.job);
+		}
+		out.entries = lines.length - kept.length;
+		if (out.entries) {
+			const tmp = `${file}.${process.pid}.tmp`;
+			writeFileSync(tmp, kept.map((l) => l + "\n").join(""), { mode: 0o600 });
+			renameSync(tmp, file);
+		}
+		const age = (path: string) => {
+			try {
+				return now - statSync(path).mtimeMs;
+			} catch {
+				return 0;
+			}
+		};
+		const rotated = readdirSync(this.dir)
+			.filter((f) => /^audit-.+\.jsonl$/.test(f))
+			.map((f) => ({ path: join(this.dir, f), age: age(join(this.dir, f)) }))
+			.sort((a, b) => a.age - b.age);
+		rotated.forEach((r, i) => {
+			if (i < RETENTION.rotatedFiles && r.age < RETENTION.days * DAY) return;
+			rmSync(r.path, { force: true });
+			out.rotated++;
+		});
+		for (const f of readdirSync(this.logs)) {
+			if (!f.endsWith(".log") || keep.has(f.slice(0, -4))) continue;
+			const path = join(this.logs, f);
+			if (age(path) < RETENTION.orphanDays * DAY) continue;
+			rmSync(path, { force: true });
+			out.logs++;
+		}
+		return out;
+	}
+
 	logFile = (job: string) => join(this.logs, `${job}.log`);
+	removeLog = (job: string) => rmSync(this.logFile(job), { force: true });
 	appendLog = (job: string, line: string) => appendFileSync(this.logFile(job), line + "\n", { mode: 0o600 });
 	readLog(job: string, maxLines = 400): string[] {
 		try {
