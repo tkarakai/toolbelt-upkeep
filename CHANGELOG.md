@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.8.0 — 2026-12-08
 - Activity opens again with a long history: it shows the newest 300 rows (search or filter to
   find older ones) instead of building a screen too big for ToolBelt to show.
 - Scheduled checks that change nothing (or fail the same way again) no longer add an entry and a
