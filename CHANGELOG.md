@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- Built with ToolBelt SDK 0.18.1 (was 0.17.0). Nothing changes in how the plugin looks or works.
+- Built with ToolBelt SDK 0.19.0 (was 0.17.0). An agent's change to one of its fields is refused, instead of overwriting it, when the field changed since the agent read it (with ToolBelt 0.27.0).
 
 ## 0.8.0 — 2026-12-08
 - Activity opens again with a long history: it shows the newest 300 rows (search or filter to
