@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Built with ToolBelt SDK 0.18.1 (was 0.17.0). Nothing changes in how the plugin looks or works.
 
 ## 0.8.0 — 2026-12-08
 - Activity opens again with a long history: it shows the newest 300 rows (search or filter to
