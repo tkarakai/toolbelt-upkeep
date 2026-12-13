@@ -13,6 +13,8 @@ import { provider } from "./providers";
 
 /** The row of a change to Upkeep-wide settings that aren't form fields (automatic updates). */
 export const SETTINGS_ROW = "settings";
+/** What History calls that row: no screen has a row named `settings` (`rowTitle`, SDK 0.22.0). */
+export const SETTINGS_TITLE = "Upkeep settings";
 
 /** What an item's own settings are: what reverting "started watching" compares and "stopped watching" puts back. */
 type ItemSettings = Pick<Item, "policy" | "channel" | "intervalHours" | "pinned" | "skip" | "reviewed">;
@@ -64,6 +66,7 @@ export const pinned = (it: Item, was: boolean, to: boolean): RecordChange => ({ 
  */
 export const autoUpdates = (to: boolean, revertible = true): RecordChange => ({
 	row: SETTINGS_ROW,
+	rowTitle: SETTINGS_TITLE,
 	field: "Allow automatic updates",
 	from: onOff(!to),
 	to: onOff(to),

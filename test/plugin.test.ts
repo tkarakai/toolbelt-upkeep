@@ -90,7 +90,9 @@ const until = async (check: () => boolean, ms = 5000) => {
 
 test("declarations: every action and form, with honest effects; none is a built-in event", async () => {
 	const { host } = await start();
-	expect(host.declarations.actions).toEqual(ACTIONS);
+	// The SDK also sends revertible actions as `revert: true`, for ToolBelt versions that read only that.
+	const wire = Object.fromEntries(Object.entries(ACTIONS).map(([id, a]) => [id, a.revertible ? { ...a, revert: true } : a]));
+	expect(host.declarations.actions).toEqual(wire);
 	expect(host.declarations.forms).toEqual(FORMS);
 	for (const id of Object.keys(ACTIONS)) expect(RESERVED_EVENTS as readonly string[]).not.toContain(id);
 	const effect = (id: string) => ACTIONS[id].effect;

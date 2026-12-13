@@ -194,13 +194,13 @@ the row (the Updates, Discover and Settings rows name it) and display text, not 
 | `remove`, `remove-many` | `remove` per item, with its candidate and settings | Watches it again with those settings (and a check), refused if it's watched again already |
 | `skip` | Skipped version | Puts the earlier skip back, refused if the skip changed again |
 | `pin`, `unpin` | Pinned | Pins or unpins back, refused if Pinned changed again |
-| `auto-updates-on` | Allow automatic updates, row `settings` | Turns them off, refused if they're off already. The revert's record carries nothing to revert |
+| `auto-updates-on` | Allow automatic updates, row `settings` (`rowTitle` "Upkeep settings", so History doesn't read "Row settings") | Turns them off, refused if they're off already. The revert's record carries nothing to revert |
 | `auto-updates-off` | Allow automatic updates | None: turning them on asks first (`AUTO_UPDATES_CONFIRM`) |
 | `recipe-approve` | Commands: not reviewed → reviewed | None |
 | `item` form fields (the item dialog) | The field's label, option labels | None: ToolBelt reverts only its own field records, and those can't find a dialog's form |
 | `settings` form fields (Settings screen) | ToolBelt's own records (row `""`) | ToolBelt's generic field revert |
 
-Those actions are declared `revert: true`; `onRevert` puts the change back as the person (`by:
+Those actions are declared `revertible: true`; `onRevert` puts the change back as the person (`by:
 "you"` in the audit log), reports the reverse change, and throws `InvalidInput` with the reason
 when the item or setting moved on since or is gone. Checks, scans, updates, rollbacks, cancels
 and Run in Terminal report nothing and aren't revertible: what they did to software can't be put
