@@ -164,17 +164,17 @@ test("pin and unpin: recorded, reverted, refused when Pinned changed since", asy
 test("automatic updates: turning them on can be reverted to off; turning them off, or a revert's record, can't turn them on", async () => {
 	const { host, engine, revert } = await start();
 	const on = await host.event("screen:settings", "auto-updates-on");
-	expect(on.records).toEqual([{ row: "settings", field: "Allow automatic updates", from: "off", to: "on", revert: { autoUpdates: false } }]);
+	expect(on.records).toEqual([{ row: "settings", rowTitle: "Upkeep settings", field: "Allow automatic updates", from: "off", to: "on", revert: { autoUpdates: false } }]);
 	const back = await revert(on.records[0], "auto-updates-on");
 	expect(back.error).toBeUndefined();
 	expect(engine.settings.autoUpdates).toBe(false);
 	// Turning them on asks first, from Settings: the revert's record carries nothing to revert.
-	expect(back.records).toEqual([{ row: "settings", field: "Allow automatic updates", from: "on", to: "off" }]);
+	expect(back.records).toEqual([{ row: "settings", rowTitle: "Upkeep settings", field: "Allow automatic updates", from: "on", to: "off" }]);
 	expect(await revert(on.records[0], "auto-updates-on")).toMatchObject({ handled: false, error: "Automatic updates are already off." });
 
 	await host.event("screen:settings", "auto-updates-on");
 	const off = await host.event("screen:settings", "auto-updates-off");
-	expect(off.records).toEqual([{ row: "settings", field: "Allow automatic updates", from: "on", to: "off" }]);
+	expect(off.records).toEqual([{ row: "settings", rowTitle: "Upkeep settings", field: "Allow automatic updates", from: "on", to: "off" }]);
 	expect((await host.event("screen:settings", "auto-updates-off")).records).toEqual([]);
 });
 

@@ -26,7 +26,7 @@ export type Dialogs = Map<string, OpenDialog>;
 export const SCREEN = { updates: "screen:monitored", discover: "screen:discover", activity: "screen:activity", settings: "screen:settings" } as const;
 
 // ── what each action and form does (ToolBelt asks the person before an agent's change) ──
-// `revert: true`: the person can revert the change later from ToolBelt's history (records.ts):
+// `revertible: true`: the person can revert the change later from ToolBelt's history (records.ts):
 // only changes to Upkeep's own settings, never what reached software on this Mac.
 // `preview: true`: Upkeep says what an agent's run would do, with the exact commands (preview.ts).
 const RUNS_UPDATE: ActionDeclaration = { effect: "external", describe: "Runs the update's commands: changes software on this Mac", preview: true };
@@ -50,13 +50,13 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	check: { effect: "write", describe: "Only reads: asks for the newest version and records it" },
 	"check-many": { effect: "write", describe: "Only reads: asks for the newest versions and records them" },
 	"check-all": { effect: "write", describe: "Only reads: checks every watched item" },
-	skip: { effect: "write", revert: true, describe: "Stops offering this version; newer ones are offered again" },
+	skip: { effect: "write", revertible: true, describe: "Stops offering this version; newer ones are offered again" },
 	// The Undo button of the toast that answers a skip: the person's only.
-	unskip: { effect: "write", revert: true, agent: false, describe: "Takes a skip back: the version is offered again" },
-	pin: { effect: "write", revert: true, describe: "Keeps this version: updates are shown but not offered" },
-	unpin: { effect: "write", revert: true },
-	remove: { effect: "destructive", revert: true, describe: "Stops watching: forgets the item's settings and recipe. Nothing is uninstalled" },
-	"remove-many": { effect: "destructive", revert: true, describe: "Stops watching the rows: forgets their settings. Nothing is uninstalled" },
+	unskip: { effect: "write", revertible: true, agent: false, describe: "Takes a skip back: the version is offered again" },
+	pin: { effect: "write", revertible: true, describe: "Keeps this version: updates are shown but not offered" },
+	unpin: { effect: "write", revertible: true },
+	remove: { effect: "destructive", revertible: true, describe: "Stops watching: forgets the item's settings and recipe. Nothing is uninstalled" },
+	"remove-many": { effect: "destructive", revertible: true, describe: "Stops watching the rows: forgets their settings. Nothing is uninstalled" },
 	review: { effect: "view", describe: "Opens the review dialog: what will run and the release notes. Nothing runs until its Update now" },
 	notes: { effect: "view", describe: "Opens the release notes of the installed version" },
 	"review-safe": { effect: "view", describe: "Opens a dialog listing the ready updates. Nothing runs until its Update button" },
@@ -66,9 +66,9 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	"dialog-done": OPENS,
 	// Discover
 	scan: { effect: "write", describe: "Only reads: lists what's installed and compares it with the last scan" },
-	monitor: { effect: "write", revert: true, describe: "Starts watching and checks it now" },
-	"monitor-many": { effect: "write", revert: true, describe: "Starts watching the rows and checks them now" },
-	"monitor-new": { effect: "write", revert: true, describe: "Starts watching everything new since the last scan" },
+	monitor: { effect: "write", revertible: true, describe: "Starts watching and checks it now" },
+	"monitor-many": { effect: "write", revertible: true, describe: "Starts watching the rows and checks them now" },
+	"monitor-new": { effect: "write", revertible: true, describe: "Starts watching everything new since the last scan" },
 	// Runs and jobs
 	"run-cancel": STOPS_WORK,
 	cancel: STOPS_WORK,
@@ -79,10 +79,10 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	"show-run": OPENS,
 	// Settings
 	"add-recipe": OPENS,
-	"recipe-save": { effect: "write", revert: true, describe: "Adds the recipe. One an agent adds doesn't run until the person reviews its commands" },
+	"recipe-save": { effect: "write", revertible: true, describe: "Adds the recipe. One an agent adds doesn't run until the person reviews its commands" },
 	"review-recipe": { effect: "view", agent: false },
 	"recipe-approve": { effect: "write", agent: false, describe: "Lets the recipe's commands run" },
-	"auto-updates-on": { effect: "write", revert: true, describe: "Lets Upkeep install updates on its own, for items whose policy allows it" },
+	"auto-updates-on": { effect: "write", revertible: true, describe: "Lets Upkeep install updates on its own, for items whose policy allows it" },
 	"auto-updates-off": { effect: "write", describe: "Stops automatic updates" },
 };
 

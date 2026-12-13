@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Built with ToolBelt SDK 0.22.0 (was 0.19.0). With ToolBelt 0.31.0 or newer, History names a change to automatic updates by "Upkeep settings" instead of "Row settings", including when it's reverted and in what agents read. Upkeep declares its revertible actions `revertible: true` (SDK 0.21.0), which every ToolBelt version reads.
 
 ## 0.8.1 — 2026-12-12
 - Built with ToolBelt SDK 0.19.0 (was 0.17.0). An agent's change to one of its fields is refused, instead of overwriting it, when the field changed since the agent read it (with ToolBelt 0.27.0).
