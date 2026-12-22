@@ -14,22 +14,26 @@
       "id": "monitored",
       "title": "Updates",
       "icon": "download",
-      "default": true
+      "default": true,
+      "role": "content"
     },
     {
       "id": "discover",
       "title": "Discover",
-      "icon": "radar"
+      "icon": "radar",
+      "role": "content"
     },
     {
       "id": "activity",
       "title": "Activity",
-      "icon": "clock"
+      "icon": "clock",
+      "role": "content"
     },
     {
       "id": "settings",
       "title": "Settings",
-      "icon": "settings"
+      "icon": "settings",
+      "role": "settings"
     }
   ],
   "repo": "tkarakai/toolbelt-upkeep",

@@ -14,8 +14,8 @@ JavaScript. The manifest declares format/protocol versions (protocol 3), compati
 capabilities, surfaces and agent access. SDK build version is diagnostic rather than an exact
 host-version match.
 
-The stable plugin id is `upkeep`. Screens are `monitored` (titled Updates), `discover`,
-`activity` and `settings`; the menu bar popover shows Upkeep's lines (below). The former `queue` screen was
+The stable plugin id is `upkeep`. Content screens (tabs) are `monitored` (titled Updates), `discover` and
+`activity`; `settings` is a settings screen (`role: "settings"`), shown in ToolBelt's Settings → Plugin settings; the menu bar popover shows Upkeep's lines (below). The former `queue` screen was
 removed; running work is the top of Activity. `plugin.ts` (`createUpkeep`) handles lifecycle and
 events and connects the SDK to Store and Engine; `index.ts` runs it with the SDK's `dataDir()`. `ui.ts` builds the screen trees, action keys, forms, run cards,
 review/bulk/log/history dialogs and the lines.
