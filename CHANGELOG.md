@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.9.1 — 2026-12-23
 - Upkeep's Settings page moves out of its tabs into ToolBelt's Settings → Plugin settings, opened by the cog in Upkeep's header, with ToolBelt 0.46.0 or newer. Older ToolBelt versions keep it as a tab.
 
 ## 0.9.0 — 2026-12-13
