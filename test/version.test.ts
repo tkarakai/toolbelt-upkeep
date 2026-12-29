@@ -25,6 +25,15 @@ describe("compare", () => {
 		expect(compare("4.0.0_2", "4.0.0_1")).toBe(1);
 		expect(compare("4.0.1", "4.0.0_3")).toBe(1);
 	});
+	test("a lone letter is a later release, not an alpha", () => {
+		expect(compare("3.8a", "3.8")).toBe(1);
+		expect(compare("3.8b", "3.8a")).toBe(1);
+		expect(compare("3.8a_1", "3.8a")).toBe(1);
+		expect(compare("3.9", "3.8a")).toBe(1);
+		expect(compare("1.0a1", "1.0")).toBe(-1);
+		expect(isPrerelease("3.8a")).toBe(false);
+		expect(change("3.8", "3.8a")).toBe("patch");
+	});
 	test("pre-releases come before their release", () => {
 		expect(compare("1.0.0-beta.2", "1.0.0")).toBe(-1);
 		expect(compare("1.0.0-beta.2", "1.0.0-beta.10")).toBe(-1);

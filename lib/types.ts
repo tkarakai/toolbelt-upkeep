@@ -113,10 +113,15 @@ export interface Provider {
 	label: string;
 	/** Runs one job at a time (a shared lock like Homebrew's). */
 	serial?: boolean;
+	/** Providers naming the same lock never work at the same time (nvm copies npm's packages). */
+	lock?: string;
 	/** Is the tool behind this provider installed? */
 	available(): Promise<boolean>;
 	discover(ctx: Ctx): Promise<Candidate[]>;
 	check(item: Item, ctx: Ctx): Promise<Check>;
+	/** Forget anything cached about what's installed. The engine calls it after every update or
+	 * rollback command, so the check that verifies the result reads the Mac, not a memory. */
+	invalidate?(): void;
 	/** Release notes for versions after `from`, up to and including `to`, newest first. */
 	notes?(item: Item, from: string, to: string, ctx: Ctx): Promise<Note[]>;
 	plan(item: Item, target: string, ctx: Ctx): Promise<Plan>;
