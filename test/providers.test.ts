@@ -5,7 +5,8 @@ import { caskApps, caskNeedsAuth, formulaCandidates, type BrewInfo } from "../pr
 import { customCandidate, recipeHash } from "../providers/custom";
 import { blocker, parseStatus } from "../providers/git";
 import { parseCargoList, parseNpmLs, parseUvTools } from "../providers/packages";
-import { nodeTarget, nvmDefault, parseRustupCheck } from "../providers/runtimes";
+import { nvmDefault } from "../lib/nvm";
+import { nodeTarget, parseRustupCheck } from "../providers/runtimes";
 import type { Ctx, Item } from "../lib/types";
 import { sparkleProvider, parseAppcast } from "../providers/sparkle";
 

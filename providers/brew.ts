@@ -95,6 +95,7 @@ export const brewProvider: Provider = {
 	serial: true,
 	available: async () => !!brew(),
 	discover: async (ctx) => formulaCandidates(await installed(ctx, false)),
+	invalidate: () => void (info = null),
 	async check(item, ctx): Promise<Check> {
 		const data = await installed(ctx, true);
 		if (item.data.type === "cask") {

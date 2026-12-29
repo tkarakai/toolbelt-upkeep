@@ -1,6 +1,22 @@
 # Changelog
 
 ## Unreleased
+- Homebrew updates are no longer reported as "Ran without errors, but it's at …" (and offered
+  again) when they worked: the result was compared with versions remembered from before the
+  update. Upkeep now reads what's installed after every update command.
+- An update that changes nothing is never reported as "Updated 3.8 → 3.8". If only the check
+  afterwards fails (offline, a rate limit), the update says so instead of counting as failed.
+- Global npm packages update in the Node version nvm uses by default now. They could go to an
+  older one after a Node update. Node and npm updates also take turns.
+- Updating Node through nvm keeps your npm and Corepack when they're newer than the ones the new
+  Node comes with, instead of going back to those.
+- A standalone uv that can't update itself (uv's own installer didn't put it there) says so, and
+  how to fix it, instead of offering an update that always fails.
+- Versions with a letter, such as tmux 3.8a, count as later releases, not pre-releases.
+- When every check of a run fails (offline), its summary says "Nothing could be checked" instead
+  of "all up to date".
+- Commands of an update you start get Upkeep's password dialog when they need one, as intended:
+  it was left out of their environment.
 
 ## 0.9.1 — 2026-12-23
 - Upkeep's Settings page moves out of its tabs into ToolBelt's Settings → Plugin settings, opened by the cog in Upkeep's header, with ToolBelt 0.46.0 or newer. Older ToolBelt versions keep it as a tab.

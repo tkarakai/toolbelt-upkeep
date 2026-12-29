@@ -276,7 +276,7 @@ export class Engine {
 		const verb = { scan: "Scan this Mac", check: "Check", update: "Update", rollback: "Roll back" }[type];
 		const title = it ? `${verb} ${it.name}` : verb;
 		const r = run ?? this.startRun(type, title, by, surface);
-		const job: Job = { id, type, itemId: it?.id, title, by, state: "queued", queuedAt: Date.now(), lines: [], group: type === "scan" ? "scan" : p?.serial ? p.id : (it?.id ?? id), target, abort: new AbortController(), run: r.id };
+		const job: Job = { id, type, itemId: it?.id, title, by, state: "queued", queuedAt: Date.now(), lines: [], group: type === "scan" ? "scan" : p?.lock ? p.lock : p?.serial ? p.id : (it?.id ?? id), target, abort: new AbortController(), run: r.id };
 		r.jobs.push(id);
 		this.jobs.push(job);
 		// Keep finished jobs of unfinished runs; otherwise the newest 60.
@@ -371,11 +371,11 @@ export class Engine {
 			signal: j.abort.signal,
 			run: (argv, opts = {}) => {
 				this.log(j, `$ ${show(argv)}`, "info");
-				return run(argv, { env: { ...env, ...opts.env }, signal: j.abort.signal, ...opts, onLine: verbose ? (l) => this.log(j, l.text, l.stream === "err" ? "muted" : undefined) : undefined });
+				return run(argv, { signal: j.abort.signal, ...opts, env: { ...env, ...opts.env }, onLine: verbose ? (l) => this.log(j, l.text, l.stream === "err" ? "muted" : undefined) : undefined });
 			},
 			output: (argv, opts = {}) => {
 				this.log(j, `$ ${show(argv)}`, "info");
-				return output(argv, { env: { ...env, ...opts.env }, signal: j.abort.signal, ...opts });
+				return output(argv, { signal: j.abort.signal, ...opts, env: { ...env, ...opts.env } });
 			},
 			json: async (url, init) => JSON.parse(await this.fetchText(j, url, init?.headers)),
 			text: (url) => this.fetchText(j, url),
@@ -519,8 +519,8 @@ export class Engine {
 	quietCtx(): Ctx {
 		const env = baseEnv();
 		return {
-			run: (argv, opts = {}) => run(argv, { env, ...opts }),
-			output: (argv, opts = {}) => output(argv, { env, ...opts }),
+			run: (argv, opts = {}) => run(argv, { ...opts, env: { ...env, ...opts.env } }),
+			output: (argv, opts = {}) => output(argv, { ...opts, env: { ...env, ...opts.env } }),
 			json: async (url, init) => {
 				if (sandboxed()) noNetwork(url);
 				const res = await fetch(url, { headers: { "User-Agent": UA, ...init?.headers }, signal: AbortSignal.timeout(30_000) });
@@ -599,7 +599,19 @@ export class Engine {
 
 		// Did it work? Check again, compare versions and the signature.
 		this.log(j, "Checking the result…", "muted");
-		const after = await provider(it.provider)!.check(it, ctx);
+		let after: Check;
+		try {
+			after = await provider(it.provider)!.check(it, ctx);
+		} catch (e) {
+			if (j.abort.signal.aborted) throw e;
+			// The commands succeeded; only reading the result didn't (offline, a rate limit…).
+			it.state.nextAt = Date.now() + 10 * MIN;
+			this.save();
+			j.result = `Ran without errors, but the result couldn't be checked: ${(e as Error).message}. Upkeep checks again in 10 minutes.`;
+			j.tone = "warning";
+			this.record({ event: "update", item: it.id, name: it.name, text: j.result, tone: "warning", job: j.id, by: j.by });
+			return;
+		}
 		const previous = it.state.installed;
 		this.applyCheck(it, after);
 		const got = it.state.installed;
@@ -608,6 +620,10 @@ export class Engine {
 		if (it.provider !== "git" && got && compare(got, target) < 0) {
 			tone = "warning";
 			text = `Ran without errors, but it's at ${got}, not ${target}`;
+		} else if (got === previous && it.state.outdated) {
+			// Same version as before and still behind: nothing was updated, however versions compare.
+			tone = "warning";
+			text = `Ran without errors, but it's still at ${got ?? "?"}, not ${target}`;
 		}
 		if (plan.app && teamBefore) {
 			const teamAfter = await teamId(plan.app.path);
@@ -627,7 +643,8 @@ export class Engine {
 
 	private async step(j: Job, ctx: Ctx, step: Step, it: Item) {
 		if (step.label) this.log(j, step.label, "info");
-		const r = await ctx.run(step.argv, { cwd: step.cwd, env: step.env, timeoutMs: step.timeoutMs ?? 30 * MIN });
+		// Whatever happened (even a failure or a cancel), what was known before may be wrong now.
+		const r = await ctx.run(step.argv, { cwd: step.cwd, env: step.env, timeoutMs: step.timeoutMs ?? 30 * MIN }).finally(() => provider(it.provider)?.invalidate?.());
 		if (r.cancelled) throw new Error("Cancelled");
 		if (r.timedOut) throw new Error(`Timed out: ${show(step.argv)}`);
 		if (r.code !== 0) {
@@ -735,9 +752,11 @@ export function summarize(r: Run, jobs: Job[], engine: Engine): { text: string; 
 	}
 	if (r.kind === "check") {
 		const fresh = jobs.filter((j) => j.found === "new-update");
+		// Offline: "all up to date · 27 failed" would claim what nobody could check.
+		if (failed.length && failed.length + cancelled.length === jobs.length) return { text: ["Nothing could be checked", ...tail].join(" · "), tone: "danger" };
 		const head = `Checked ${jobs.length - cancelled.length}`;
 		const found = fresh.length ? `${plural(fresh.length, "new update")}: ${names(fresh.map(name))}` : jobs.some((j) => j.found === "update") ? "no new updates" : "all up to date";
-		return { text: [head, found, ...tail].join(" · "), tone: failed.length === jobs.length ? "danger" : failed.length ? "warning" : fresh.length ? "info" : "success" };
+		return { text: [head, found, ...tail].join(" · "), tone: failed.length ? "warning" : fresh.length ? "info" : "success" };
 	}
 	// updates and rollbacks
 	const ok = jobs.filter((j) => j.state === "done" && (j.tone === "success" || j.tone === "info"));

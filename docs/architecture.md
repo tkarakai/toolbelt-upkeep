@@ -108,6 +108,7 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | `lib/store.ts` | Managed JSON files, audit rotation, retention and per-job logs |
 | `lib/types.ts` | Items, providers, plans, steps and execution context |
 | `lib/exec.ts` | PATH discovery, direct command execution, streaming, timeouts and cancellation |
+| `lib/nvm.ts` | nvm's folder and current default Node, resolved at use |
 | `lib/version.ts`, `lib/notes.ts` | Version/channel policy and release-note parsing |
 | `providers/` | Discovery, checks, plans, notes, recipes and provider-specific rollback; `sandbox.ts`: sandbox mode's fakes |
 | `lib/sandbox.ts` | Sandbox mode: the fake catalog, the pretend command, recipe confinement, refused commands and no network |
@@ -157,6 +158,12 @@ Items sharing an identity are linked across providers and rechecked after update
 eligibility is shared by the UI and event handler. Sparkle compares bundle versions while
 showing marketing version plus build number, so a build-only update retains its release notes.
 An update plan is shown before execution, and the installed version is checked afterwards.
+A provider that caches what's installed implements `invalidate()`; the engine calls it after every
+update or rollback command, whatever its outcome, so that check never reads a remembered version.
+An unchanged version that is still behind is a warning even when versions don't compare, and a
+check that fails after successful commands is reported as unverified, not as a failed update.
+nvm's default moves with each Node update, so `lib/nvm.ts` resolves it at use: `pathNow()` and
+the npm provider follow it, and `nvm` and `npm` share a `lock` so their jobs never overlap.
 Provider rollback is an explicit provider operation; it is not a promise to undo all external
 changes or interrupted commands.
 

@@ -6,7 +6,7 @@ const PRE = /^(alpha|a|beta|b|pre|preview|rc|c|dev|nightly|canary|snapshot|insid
 
 /** The version part of a tag or tool output: "bun-v1.4.4" → "1.4.4", "go1.23" → "1.23". */
 export function clean(v: string): string {
-	const m = v.trim().match(/\d+(?:\.\d+)*(?:[-_+.]?[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?/);
+	const m = v.trim().match(/\d+(?:\.\d+)*(?:[-_+.]?[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*(?:_\d+)?)?/);
 	return m ? m[0] : v.trim();
 }
 
@@ -18,9 +18,10 @@ function parse(v: string): Seg {
 	if (!m) return { n: [], pre: [s] };
 	const n = m[1].split(".").map(Number);
 	let rest = m[2];
-	// Homebrew's "_1" revision counts as a further numeric segment.
-	const rev = rest.match(/^_(\d+)$/);
-	if (rev) return { n: [...n, 0, Number(rev[1])], pre: [] };
+	// A lone letter is a later release ("3.8a" follows "3.8", "1.1.1w"), not an alpha; Homebrew's
+	// "_1" revision counts as a further numeric segment.
+	const rev = rest.match(/^([a-z])?(?:_(\d+))?$/);
+	if (rest && rev) return { n: [...n, rev[1] ? rev[1].charCodeAt(0) - 96 : 0, Number(rev[2] ?? 0)], pre: [] };
 	rest = rest.replace(/^[-.]/, "");
 	if (!rest) return { n, pre: [] };
 	const pre = rest

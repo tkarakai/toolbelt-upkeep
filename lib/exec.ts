@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { inNvmDefault } from "./nvm";
 import { sandboxed, sandboxRun } from "./sandbox";
 
 export const home = homedir();
@@ -42,7 +43,8 @@ export async function initPath(): Promise<string> {
 	return loginPath;
 }
 
-export const pathNow = () => loginPath ?? process.env.PATH ?? "/usr/bin:/bin";
+/** The PATH commands get. Its nvm entry follows nvm's default, which a Node update moves. */
+export const pathNow = () => (loginPath ?? process.env.PATH ?? "/usr/bin:/bin").split(":").map((p) => inNvmDefault(p)).join(":");
 
 /** Full path of a command on the login PATH, or null. */
 export function which(cmd: string): string | null {

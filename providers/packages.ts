@@ -2,6 +2,7 @@
 // from the package's GitHub repository.
 import { tilde, which } from "../lib/exec";
 import { githubNotes, githubRepo } from "../lib/notes";
+import { inNvmDefault } from "../lib/nvm";
 import { clean } from "../lib/version";
 import type { Candidate, Ctx, Item, Note, Plan, Provider } from "../lib/types";
 import { useGh } from "./shared";
@@ -10,6 +11,12 @@ const notesFrom = (item: Item, from: string, to: string, ctx: Ctx): Promise<Note
 
 // ── npm ──────────────────────────────────────────────────────────────────
 const npm = () => which("npm");
+/**
+ * The npm to run for the one saved with an item. Under nvm every Node has its own npm and global
+ * packages, so that's the default Node's now, not the one from when the item was added.
+ */
+const npmNow = (saved: string) => inNvmDefault(saved);
+const npmLocation = (npm: string) => `npm -g · ${tilde(npm)}`;
 const npmUrl = (name: string) => `https://registry.npmjs.org/${name.replace("/", "%2F")}`;
 
 /** `npm ls -g --json --depth=0` → name, version. */
@@ -19,17 +26,23 @@ export const npmProvider: Provider = {
 	id: "npm",
 	label: "npm (global)",
 	serial: true,
+	lock: "node",
 	available: async () => !!npm(),
 	async discover(ctx) {
-		const n = npm()!;
+		const n = npmNow(npm()!);
 		// npm exits 1 when it finds problems but still prints the tree
 		const r = await ctx.run([n, "ls", "-g", "--json", "--depth=0"], { timeoutMs: 60_000 });
 		return parseNpmLs(r.out || "{}").map(
-			(p): Candidate => ({ id: `npm:${p.name}`, provider: "npm", ref: p.name, name: p.name, kind: "package", identity: `npm:${p.name}`, installed: p.version, location: `npm -g · ${tilde(n)}`, data: { name: p.name, npm: n } }),
+			(p): Candidate => ({ id: `npm:${p.name}`, provider: "npm", ref: p.name, name: p.name, kind: "package", identity: `npm:${p.name}`, installed: p.version, location: npmLocation(n), data: { name: p.name, npm: n } }),
 		);
 	},
 	async check(item, ctx) {
-		const r = await ctx.run([item.data.npm, "ls", "-g", "--json", "--depth=0", item.data.name], { timeoutMs: 60_000 });
+		const n = npmNow(item.data.npm);
+		if (n !== item.data.npm) {
+			item.data.npm = n;
+			item.location = npmLocation(n);
+		}
+		const r = await ctx.run([n, "ls", "-g", "--json", "--depth=0", item.data.name], { timeoutMs: 60_000 });
 		const installed = parseNpmLs(r.out || "{}").find((p) => p.name === item.data.name)?.version;
 		if (!installed) return { blocked: "Not installed globally any more (or under a different Node)" };
 		const meta = await ctx.json<{ version: string; repository?: { url?: string } | string; homepage?: string }>(`${npmUrl(item.data.name)}/latest`);
@@ -38,7 +51,7 @@ export const npmProvider: Provider = {
 		return { installed, latest: meta.version, homepage: meta.homepage };
 	},
 	notes: notesFrom,
-	plan: async (item, target): Promise<Plan> => ({ steps: [{ argv: [item.data.npm, "install", "-g", `${item.data.name}@${target}`], timeoutMs: 15 * 60_000 }], warnings: item.data.npm.includes(".nvm") ? ["Installs into the Node version nvm uses by default."] : [] }),
+	plan: async (item, target): Promise<Plan> => ({ steps: [{ argv: [npmNow(item.data.npm), "install", "-g", `${item.data.name}@${target}`], timeoutMs: 15 * 60_000 }], warnings: item.data.npm.includes(".nvm") ? ["Installs into the Node version nvm uses by default."] : [] }),
 	recipe: (item) => ({ check: `npm ls -g ${item.data.name}; registry.npmjs.org`, update: `npm install -g ${item.data.name}@<version>` }),
 };
 
