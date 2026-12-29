@@ -134,8 +134,8 @@ custom shell recipes require a matching fingerprint of the commands the user rev
 The engine runs at most three jobs concurrently. Item/provider groups serialize conflicting
 work. Jobs expose live logs and explicit cancellation. Checks use stored deadlines, interval
 jitter and failure backoff. Active startup schedules a first tick after three seconds and
-subsequent ticks every 30 seconds; the default item interval is six hours. Jobs are in memory;
-settings, items, discovered results (with the last scan comparison), audit and logs persist.
+subsequent ticks every 30 seconds; the default item interval is six hours. Jobs are in memory, except
+that an update or rollback under way is noted on disk (Recovery, below); settings, items, discovered results (with the last scan comparison), audit and logs persist.
 Audit entries may carry an optional `run` id, and runs of several jobs add a `run` entry; both
 are additive to schema 1, and older `started` entries are hidden in Activity.
 
@@ -166,6 +166,22 @@ nvm's default moves with each Node update, so `lib/nvm.ts` resolves it at use: `
 the npm provider follow it, and `nvm` and `npm` share a `lock` so their jobs never overlap.
 Provider rollback is an explicit provider operation; it is not a promise to undo all external
 changes or interrupted commands.
+
+## Recovery
+
+- **Files.** `items.json` and `settings.json` are written with a copy (`.bak`), each synced and
+  renamed into place. A file that is missing, doesn't parse or isn't the right shape is replaced
+  by its copy at start; without a usable copy Upkeep starts empty. Either way the unreadable file
+  is renamed to `<file>.damaged-<time>` before anything is written, Activity records it and
+  Updates shows a card until the next start.
+- **Stopping commands.** Each command leads its own process group (`detached`). Cancel and time
+  limits signal the group (SIGTERM, then SIGKILL after 5 seconds), and the job ends, releasing its
+  lock, only when the group is gone. An update stopped or failed partway is followed by a check.
+- **Interrupted updates.** `cache/running.json` (outside snapshots) names each update or rollback
+  before its first command starts, with its process group; if it can't be written, the command
+  doesn't run. It's cleared when the job ends. What's left at an active start is checked, never run
+  again: the check holds the provider's lock and waits for a command that outlived Upkeep.
+  These checks (`Job.recheck`) never start an automatic update. A probe does none of this.
 
 ## Lines
 

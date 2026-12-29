@@ -1,9 +1,10 @@
 // The engine: items, the job queue, the schedule, and the check / update / rollback flows with
 // their safety rules. The UI (ui.ts) only reads its state and calls its methods.
 import { chmodSync, writeFileSync } from "node:fs";
+import { uptime } from "node:os";
 import { join } from "node:path";
-import { askedForPassword, baseEnv, output, run, show } from "./exec";
-import { Store, type AuditEntry, type Discovered, type ScanDiff, type Settings, type Tone } from "./store";
+import { askedForPassword, baseEnv, groupAlive, output, run, show } from "./exec";
+import { Store, type AuditEntry, type Discovered, type Running, type ScanDiff, type Settings, type Tone } from "./store";
 import { change, compare, policyAllows, type Change } from "./version";
 import type { Candidate, Check, Ctx, Item, Plan, Step } from "./types";
 import { provider, providers } from "../providers";
@@ -36,6 +37,10 @@ export type Job = {
 	abort: AbortController;
 	/** The run this job belongs to. */
 	run: string;
+	/** A check that finds out how an interrupted update or rollback ended. */
+	resume?: Running;
+	/** A check after something was stopped or interrupted: never starts an automatic update. */
+	recheck?: boolean;
 	/** Checks: whether the item had an update, and which, before this check. */
 	before?: { update: boolean; latest?: string };
 	/** Checks: what this check found. */
@@ -130,6 +135,9 @@ export class Engine {
 	/** Called when a run finishes (all its jobs ended). */
 	onRunDone?: (run: Run) => void;
 	audit: AuditEntry[];
+	/** What the person should know since this start, such as a damaged file. */
+	notices: string[] = [];
+	private running: Running[];
 	private seq = 0;
 	private timer?: ReturnType<typeof setInterval>;
 	private initialTick?: ReturnType<typeof setTimeout>;
@@ -146,7 +154,8 @@ export class Engine {
 		this.discovered = store.discovered();
 		this.audit = store.recentAudit();
 		setProviderSettings(this.settings);
-		// Jobs don't survive a restart; nothing is half-done in the files.
+		// Jobs don't survive a restart, but the updates that were under way are known.
+		this.running = store.running();
 		this.askpass = join(store.dir, "askpass.sh");
 		writeFileSync(this.askpass, ASKPASS, { mode: 0o700 });
 		chmodSync(this.askpass, 0o700);
@@ -157,6 +166,8 @@ export class Engine {
 		// A staged candidate must not poll or mutate external software before promotion.
 		this.quiescing = mode === "probe";
 		if (this.quiescing) return;
+		this.reportDamage();
+		this.resumeInterrupted();
 		this.timer = setInterval(() => this.tick(), 30_000);
 		this.initialTick = setTimeout(() => this.tick(), 3000);
 	}
@@ -172,6 +183,90 @@ export class Engine {
 		this.quiescing = true;
 		this.stop();
 		return { ready: true };
+	}
+
+	// ── recovery ─────────────────────────────────────────────────────────
+	/** Files that couldn't be read at start: save what was recovered, and say so. */
+	private reportDamage() {
+		for (const d of this.store.damage.splice(0)) {
+			const what = d.file === "items.json" ? "what you watch" : "your settings";
+			try {
+				if (d.file === "items.json") this.store.saveItems(this.items);
+				else this.store.saveSettings(this.settings);
+			} catch (err) {
+				console.error(`upkeep: can't save ${d.file}:`, err); // the next save tries again
+			}
+			const text = d.restored
+				? `Upkeep's file with ${what} (${d.file}) was damaged or missing. It was restored from its copy.`
+				: `Upkeep's file with ${what} (${d.file}) couldn't be read, and there was no usable copy, so ${d.file === "items.json" ? "the list starts empty" : "settings are back to their defaults"}. The damaged file is kept in Upkeep's data folder; ToolBelt's History may have an earlier version to restore.`;
+			this.notices.push(text);
+			this.record({ event: "changed", text, tone: d.restored ? "warning" : "danger" });
+		}
+	}
+
+	/** Updates that Upkeep didn't see the end of: look at how they ended, never run them again. */
+	private resumeInterrupted() {
+		for (const r of [...this.running]) {
+			if (this.jobs.some((j) => (j.id === r.job || j.resume === r) && (j.state === "queued" || j.state === "running"))) continue;
+			const it = this.item(r.item);
+			const j = it && runnable(it) && this.enqueue("check", it, "schedule");
+			if (j) {
+				j.resume = r;
+				j.recheck = true;
+				j.title = `Check ${it.name} after an interrupted ${r.type}`;
+			} else this.ended(r.job); // no longer watched, or a recipe not reviewed since
+		}
+	}
+
+	private async runResume(j: Job, it: Item) {
+		const r = j.resume!;
+		const what = `Upkeep stopped during ${r.type === "update" ? "an update" : "a rollback"} (${r.from ?? "?"} → ${r.target})`;
+		try {
+			// Its commands may have outlived Upkeep (but not a restart of this Mac).
+			const alive = () => !!r.pid && r.at > Date.now() - uptime() * 1000 && groupAlive(r.pid);
+			if (alive()) this.log(j, `${what}. Its command is still running; waiting for it to finish…`, "warning");
+			for (const end = Date.now() + 30 * MIN; alive() && Date.now() < end; ) {
+				if (j.abort.signal.aborted) throw new Error("Cancelled");
+				await Bun.sleep(500);
+			}
+			await this.runCheck(j, it);
+		} catch (e) {
+			this.record({ event: r.type, item: it.id, name: it.name, text: `${what}. How it ended isn't known: ${(e as Error).message}`, tone: "warning", job: j.id, by: j.by });
+			throw e;
+		}
+		const got = it.state.installed;
+		const same = got === r.from;
+		const done = !same && (it.provider === "git" || (!!got && (r.type === "update" ? compare(got, r.target) >= 0 : compare(got, r.target) === 0)));
+		if (!same && r.from) it.state.previous = r.type === "update" ? r.from : undefined;
+		this.save();
+		j.result = done ? `${what}, but it finished: it's at ${got}` : same ? `${what}. It's still at ${got ?? "?"}: start it again` : `${what}. It's at ${got ?? "?"} now, not ${r.target}`;
+		j.tone = done ? "success" : "warning";
+		this.record({ event: r.type, item: it.id, name: it.name, text: j.result, tone: j.tone, job: j.id, by: j.by, detail: { from: r.from ?? "", to: got ?? "" } });
+	}
+
+	/** Note on disk that commands are about to change something. If that fails, they don't run. */
+	private begin(j: Job, it: Item, target: string) {
+		this.running.push({ job: j.id, type: j.type as Running["type"], item: it.id, from: it.state.installed, target, at: Date.now() });
+		this.store.saveRunning(this.running);
+	}
+	private started(job: string, pid: number) {
+		const r = this.running.find((x) => x.job === job);
+		if (!r) return;
+		r.pid = pid;
+		try {
+			this.store.saveRunning(this.running);
+		} catch (err) {
+			console.error("upkeep: can't note a running command:", err);
+		}
+	}
+	private ended(job: string) {
+		if (!this.running.some((r) => r.job === job)) return;
+		this.running = this.running.filter((r) => r.job !== job);
+		try {
+			this.store.saveRunning(this.running);
+		} catch (err) {
+			console.error("upkeep: can't clear a finished command:", err);
+		}
 	}
 
 	// ── persistence and audit ────────────────────────────────────────────
@@ -335,6 +430,7 @@ export class Engine {
 		j.result = result;
 		j.tone = tone;
 		j.endedAt = Date.now();
+		this.ended(j.resume?.job ?? j.id);
 		this.log(j, result, tone === "danger" ? "danger" : tone === "success" ? "success" : "muted");
 		if (j.quiet)
 			try {
@@ -398,19 +494,24 @@ export class Engine {
 			else {
 				const it = this.item(j.itemId!);
 				if (!it) return this.finish(j, "cancelled", "The item was removed", "muted");
-				if (j.type === "check") await this.runCheck(j, it);
+				if (j.resume) await this.runResume(j, it);
+				else if (j.type === "check") await this.runCheck(j, it);
 				else if (j.type === "update") await this.runUpdate(j, it);
 				else await this.runRollback(j, it);
 			}
 		} catch (e) {
 			const msg = (e as Error).message ?? String(e);
 			const cancelled = j.abort.signal.aborted;
+			const ran = this.running.some((r) => r.job === j.id && r.pid);
 			if (cancelled) this.finish(j, "cancelled", "Cancelled", "muted");
 			else this.finish(j, "failed", msg, "danger");
 			// Checks record their own failures; updates, rollbacks and scans are recorded here.
 			if (j.type !== "check") {
 				const it = j.itemId ? this.item(j.itemId) : undefined;
 				this.record({ event: cancelled ? "cancelled" : j.type === "scan" ? "scan" : j.type, item: it?.id, name: it?.name, text: cancelled ? `${j.title}: cancelled` : `${j.title} failed: ${msg}`, tone: cancelled ? "muted" : "danger", job: j.id, by: j.by });
+				// Stopped partway: look at what's installed now, quietly.
+				const again = ran && it && !it.state.needsAuth ? this.enqueue("check", it, "schedule") : null;
+				if (again) again.recheck = true;
 			}
 		}
 		if (j.state === "running") this.finish(j, "done", j.result ?? "Done", j.tone ?? "success");
@@ -459,7 +560,7 @@ export class Engine {
 		} catch (e) {
 			if (j.abort.signal.aborted) throw e;
 			// The same failure again, on schedule, is quiet too.
-			j.quiet = j.by === "schedule" && it.state.error === (e as Error).message;
+			j.quiet = j.by === "schedule" && !j.resume && it.state.error === (e as Error).message;
 			it.state.failures++;
 			it.state.error = (e as Error).message;
 			it.state.checkedAt = Date.now();
@@ -477,10 +578,10 @@ export class Engine {
 		j.tone = tone;
 		j.found = hasUpdate(it) ? (j.before!.update && j.before!.latest === s.latest ? "update" : "new-update") : s.outdated ? "held" : "ok";
 		// A scheduled check that changed nothing about the item isn't worth an entry of its own.
-		j.quiet = j.by === "schedule" && !was.failing && was.installed === s.installed && j.before!.latest === s.latest && was.blocked === s.blocked;
-		if (!j.quiet) this.record({ event: "check", item: it.id, name: it.name, text: j.result, tone, job: j.id, by: j.by, detail: { installed: s.installed ?? "", latest: s.latest ?? "", took: `${s.checkMs} ms` } });
+		j.quiet = j.by === "schedule" && !j.resume && !was.failing && was.installed === s.installed && j.before!.latest === s.latest && was.blocked === s.blocked;
+		if (!j.quiet && !j.resume) this.record({ event: "check", item: it.id, name: it.name, text: j.result, tone, job: j.id, by: j.by, detail: { installed: s.installed ?? "", latest: s.latest ?? "", took: `${s.checkMs} ms` } });
 		// A scheduled check that found an update may start an automatic one.
-		if (j.by === "schedule" && hasUpdate(it)) {
+		if (j.by === "schedule" && !j.recheck && hasUpdate(it)) {
 			const why = autoBlocker(it, this.settings, { onAC: await onAC(), hour: new Date().getHours() });
 			if (!why) this.enqueue("update", it, "auto", s.latest);
 		}
@@ -582,6 +683,7 @@ export class Engine {
 			if (teamBefore) this.log(j, `Signed by team ${teamBefore}`, "muted");
 		}
 
+		if (!plan.handoff) this.begin(j, it, target);
 		try {
 			for (const step of plan.steps) await this.step(j, ctx, step, it);
 		} finally {
@@ -644,7 +746,7 @@ export class Engine {
 	private async step(j: Job, ctx: Ctx, step: Step, it: Item) {
 		if (step.label) this.log(j, step.label, "info");
 		// Whatever happened (even a failure or a cancel), what was known before may be wrong now.
-		const r = await ctx.run(step.argv, { cwd: step.cwd, env: step.env, timeoutMs: step.timeoutMs ?? 30 * MIN }).finally(() => provider(it.provider)?.invalidate?.());
+		const r = await ctx.run(step.argv, { cwd: step.cwd, env: step.env, timeoutMs: step.timeoutMs ?? 30 * MIN, onStart: (pid) => this.started(j.id, pid) }).finally(() => provider(it.provider)?.invalidate?.());
 		if (r.cancelled) throw new Error("Cancelled");
 		if (r.timedOut) throw new Error(`Timed out: ${show(step.argv)}`);
 		if (r.code !== 0) {
@@ -667,6 +769,7 @@ export class Engine {
 		if (!to || !plan) throw new Error("Nothing to roll back to");
 		const ctx = this.ctx(j);
 		for (const w of plan.warnings) this.log(j, w, "warning");
+		this.begin(j, it, to);
 		for (const step of plan.steps) await this.step(j, ctx, step, it);
 		const from = it.state.installed;
 		this.applyCheck(it, await p.check(it, ctx));
