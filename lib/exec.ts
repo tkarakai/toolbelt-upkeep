@@ -43,6 +43,13 @@ export async function initPath(): Promise<string> {
 	return loginPath;
 }
 
+/** Use this PATH as the login shell's (null: read it again). Returns the one before; for tests. */
+export function setLoginPath(path: string | null): string | null {
+	const before = loginPath;
+	loginPath = path;
+	return before;
+}
+
 /** The PATH commands get. Its nvm entry follows nvm's default, which a Node update moves. */
 export const pathNow = () => (loginPath ?? process.env.PATH ?? "/usr/bin:/bin").split(":").map((p) => inNvmDefault(p)).join(":");
 

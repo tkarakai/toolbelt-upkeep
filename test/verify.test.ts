@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, summarize, type Job } from "../lib/engine";
-import { pathNow, run, which } from "../lib/exec";
+import { pathNow, run, setLoginPath, which } from "../lib/exec";
 import { inNvmDefault } from "../lib/nvm";
 import { Store } from "../lib/store";
 import type { Candidate, Ctx, Item } from "../lib/types";
@@ -13,8 +13,9 @@ import { brewProvider } from "../providers/brew";
 import { npmProvider } from "../providers/packages";
 import { NVM_KEEP_SCRIPT, uvProvider } from "../providers/runtimes";
 
-const saved = { PATH: process.env.PATH, NVM_DIR: process.env.NVM_DIR, fetch: globalThis.fetch };
+const saved = { NVM_DIR: process.env.NVM_DIR, fetch: globalThis.fetch };
 let dir: string;
+let loginPath: string | null;
 let engine: Engine;
 
 const script = (path: string, body: string) => {
@@ -33,7 +34,8 @@ const idle = () => until(() => engine.active().length === 0);
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "upkeep-verify-"));
-	process.env.PATH = `${dir}/bin:/usr/bin:/bin`;
+	// Test files share a process: another one may have read the login PATH already.
+	loginPath = setLoginPath(`${dir}/bin:/usr/bin:/bin`);
 	process.env.NVM_DIR = join(dir, "nvm");
 	engine = new Engine(new Store(join(dir, "data")), () => {});
 	brewProvider.invalidate!();
@@ -41,7 +43,7 @@ beforeEach(() => {
 afterEach(() => {
 	engine.stop();
 	brewProvider.invalidate!();
-	process.env.PATH = saved.PATH;
+	setLoginPath(loginPath);
 	if (saved.NVM_DIR === undefined) delete process.env.NVM_DIR;
 	else process.env.NVM_DIR = saved.NVM_DIR;
 	globalThis.fetch = saved.fetch;
@@ -144,7 +146,7 @@ const npmItem = (npm: string): Candidate => ({ id: "npm:npm", provider: "npm", r
 
 test("npm packages update in nvm's default Node, not the one from when they were added or Upkeep started", async () => {
 	fakeNvm("v24.2.0");
-	process.env.PATH = `${node("v24.1.0")}/bin:${process.env.PATH}`; // read before the default moved
+	setLoginPath(`${node("v24.1.0")}/bin:${dir}/bin:/usr/bin:/bin`); // read before the default moved
 	globalThis.fetch = (async () => Response.json({ version: "12.2.3" })) as unknown as typeof fetch;
 	expect(which("npm")).toBe(join(node("v24.2.0"), "bin/npm"));
 	const [job] = await updateAll([npmItem(join(node("v24.1.0"), "bin/npm"))]);
