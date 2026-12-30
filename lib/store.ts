@@ -6,6 +6,7 @@
 // ToolBelt's snapshots leave `cache/` out (`HISTORY` in plugin.ts): a scan rebuilds it.
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AppCopies } from "./copies";
 import type { Candidate, Item } from "./types";
 
 /** What changed since the previous scan. Unknown to older versions, which ignore it. */
@@ -21,7 +22,8 @@ export type ScanDiff = {
 	/** Watched items this scan didn't find (their provider ran without errors). */
 	missing: string[];
 };
-export type Discovered = { at: number; candidates: Candidate[]; errors: Record<string, string>; diff?: ScanDiff };
+/** `apps`: apps found in more than one place (older scans don't say). */
+export type Discovered = { apps?: AppCopies[]; at: number; candidates: Candidate[]; errors: Record<string, string>; diff?: ScanDiff };
 
 export type Settings = {
 	intervalHours: number;

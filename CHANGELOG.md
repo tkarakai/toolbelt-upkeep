@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- Tools installed more than once are found by looking at every command your terminal can run, not
+  only by name: a Codex from npm and a standalone one, Rust from Homebrew and rustup, two Pythons.
+  Rows say how many copies there are and which one runs; **Installed twice** in Discover lists
+  them all, with apps that are in two places.
+- "also: Homebrew" on a second copy of uv read as if Homebrew could update it. The row now says
+  that it's a separate copy, and which copy can take over.
+- **Remove this copy…** moves a separate copy of uv in `~/.local/bin` to the Trash when Homebrew's
+  is at least as new. It shows the files first and checks that the other copy works. It never runs
+  on its own or for an agent.
+- uv tools keep updating when the uv they were found with is gone and another one is installed.
 
 ## 0.9.2 — 2026-12-30
 - Homebrew updates are no longer reported as "Ran without errors, but it's at …" (and offered

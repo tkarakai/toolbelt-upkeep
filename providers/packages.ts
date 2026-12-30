@@ -1,5 +1,6 @@
 // Globally installed packages: npm, uv tools, pipx, cargo. Versions from each registry; notes
 // from the package's GitHub repository.
+import { existsSync } from "node:fs";
 import { tilde, which } from "../lib/exec";
 import { githubNotes, githubRepo } from "../lib/notes";
 import { inNvmDefault } from "../lib/nvm";
@@ -69,6 +70,8 @@ export const parseUvTools = (out: string) => out.split("\n").flatMap((l) => {
 });
 
 const uv = () => which("uv");
+/** The uv an item was found with, or the one there is now if that copy is gone (they share tools). */
+const uvOf = (item: Item) => (existsSync(item.data.uv) ? item.data.uv : (uv() ?? item.data.uv));
 export const uvToolProvider: Provider = {
 	id: "uv-tool",
 	label: "uv tools",
@@ -79,14 +82,14 @@ export const uvToolProvider: Provider = {
 		return parseUvTools((await ctx.run([u, "tool", "list"], { timeoutMs: 30_000 })).out).map((t): Candidate => ({ id: `uv-tool:${t.name}`, provider: "uv-tool", ref: t.name, name: t.name, kind: "package", identity: `py:${t.name}`, installed: t.version, location: "uv tool", data: { name: t.name, uv: u } }));
 	},
 	async check(item, ctx) {
-		const installed = parseUvTools((await ctx.run([item.data.uv, "tool", "list"], { timeoutMs: 30_000 })).out).find((t) => t.name === item.data.name)?.version;
+		const installed = parseUvTools((await ctx.run([uvOf(item), "tool", "list"], { timeoutMs: 30_000 })).out).find((t) => t.name === item.data.name)?.version;
 		if (!installed) return { blocked: "Not installed as a uv tool any more" };
 		const p = await pypi(item.data.name, ctx);
 		if (p.repo) item.data.repo = p.repo;
 		return { installed, latest: p.version };
 	},
 	notes: notesFrom,
-	plan: async (item) => ({ steps: [{ argv: [item.data.uv, "tool", "upgrade", item.data.name], timeoutMs: 15 * 60_000 }], warnings: [] }),
+	plan: async (item) => ({ steps: [{ argv: [uvOf(item), "tool", "upgrade", item.data.name], timeoutMs: 15 * 60_000 }], warnings: [] }),
 	recipe: (item) => ({ check: "uv tool list; pypi.org", update: `uv tool upgrade ${item.data.name}` }),
 };
 

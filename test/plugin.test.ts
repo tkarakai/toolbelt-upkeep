@@ -104,7 +104,7 @@ test("declarations: every action and form, with honest effects; none is a built-
 	expect(ACTIONS["update-many"].describe).toContain("the rest are left out");
 	expect(ACTIONS["update-now"].describe).toContain("Open opens its own updater");
 	// Only the person runs a recipe review or hands an update to their Terminal.
-	for (const id of ["terminal", "review-recipe", "recipe-approve"]) expect(ACTIONS[id].agent).toBe(false);
+	for (const id of ["terminal", "review-recipe", "recipe-approve", "remove-copy", "remove-copy-now"]) expect(ACTIONS[id].agent).toBe(false);
 	expect(FORMS).toEqual({ settings: { effect: "write" }, item: { effect: "write" }, recipe: { effect: "view" } });
 });
 

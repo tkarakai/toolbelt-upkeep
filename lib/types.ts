@@ -128,6 +128,9 @@ export interface Provider {
 	rollback?(item: Item, to: string): Plan | null;
 	/** How it checks and updates, in words and commands, for the details panel. */
 	recipe(item: Item): { check: string; update: string };
+	/** How to take this copy away, when it's nothing but these files: moved to the Trash, never
+	 * deleted. The engine offers it only while another, managed copy does the same job. */
+	removal?(item: Item): { files: string[]; step: Step } | null;
 	/** Channels the person can choose, if any. */
 	channels?(item: Item): { value: string; label: string }[];
 }
