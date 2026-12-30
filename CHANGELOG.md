@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.9.4 — 2026-12-30
 - Rebuilt with updated development dependencies (Bun types 1.5, TypeScript 7.1). What Upkeep does is unchanged.
 
 ## 0.9.3 — 2026-12-30
