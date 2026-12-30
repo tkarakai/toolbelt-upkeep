@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.9.3 — 2026-12-30
 - Tools installed more than once are found by looking at every command your terminal can run, not
   only by name: a Codex from npm and a standalone one, Rust from Homebrew and rustup, two Pythons.
   Rows say how many copies there are and which one runs; **Installed twice** in Discover lists
