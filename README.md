@@ -16,6 +16,7 @@ Plugin code runs with your user privileges; process isolation is not a security 
   and every run ends with one summary of what changed.
 - **Discover** scans only when asked and shows what's new, gone or changed since the last scan,
   including watched items it no longer finds. Stop watching never uninstalls software.
+  It also lists tools and apps installed more than once, and which copy runs.
 - **Activity** shows what's running now (live logs, cancellation) above the audit history, one
   entry per run with its items inside. Scheduled checks that change nothing are summarized
   without logs; routine entries are kept for 7 days, everything else for 90.
@@ -82,7 +83,7 @@ Open a built archive in ToolBelt's plugin development mode (Settings → Plugins
 development, or the browser preview) in a **sandboxed** profile, enter its publisher repository
 and approve execution. In sandbox mode (`TOOLBELT_SANDBOX=1`) Upkeep touches nothing real: every
 screen says "Sandbox: fake software"; scans, checks, updates and rollbacks use fake Homebrew,
-Sparkle, Node.js, Bun and npm software saved in `<data>/sandbox/world.json` (with updates,
+Sparkle, Node.js, Bun, uv and npm software saved in `<data>/sandbox/world.json` (with updates,
 a major upgrade, an app that updates itself and up-to-date items); custom recipes run only in
 `<data>/sandbox/scratch`, confined by macOS `sandbox-exec` (no network, no writes elsewhere, only
 programs from `/bin` and `/usr/bin`); every other command is refused and the network is off. Delete

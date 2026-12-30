@@ -5,7 +5,7 @@
 // every other command is refused and the network is off. Read straight from the environment,
 // so it works with any SDK version.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Line, Result, RunOptions } from "./exec";
 import type { Candidate, Kind } from "./types";
@@ -52,6 +52,10 @@ export type FakeSoftware = {
 	/** Updates through its own updater (Sparkle): "updating" only opens it. */
 	handoff?: boolean;
 	note?: string;
+	/** Its command, for tools that show up more than once. */
+	path?: string;
+	/** Why it can't be updated. */
+	blocked?: string;
 };
 
 /** What a fresh sandbox finds: realistic names and versions, none of them real. */
@@ -59,6 +63,8 @@ export const CATALOG: FakeSoftware[] = [
 	{ provider: "brew", ref: "jq", name: "jq", kind: "package", identity: "tool:jq", location: "brew formula · homebrew/core", description: "Lightweight and flexible command-line JSON processor", data: { type: "formula", name: "jq" }, installed: "1.7.0", versions: ["1.6", "1.7.0", "1.7.1"] },
 	{ provider: "brew", ref: "ripgrep", name: "ripgrep", kind: "package", identity: "tool:rg", location: "brew formula · homebrew/core", description: "Search tool like grep and The Silver Searcher", data: { type: "formula", name: "ripgrep" }, installed: "14.0.3", versions: ["13.0.0", "14.0.3", "14.1.0", "14.1.1"] },
 	{ provider: "brew", ref: "wget", name: "wget", kind: "package", identity: "tool:wget", location: "brew formula · homebrew/core", description: "Internet file retriever", data: { type: "formula", name: "wget" }, installed: "1.24.5", versions: ["1.21.4", "1.24.5"] },
+	{ provider: "brew", ref: "uv", name: "uv", kind: "package", identity: "tool:uv", location: "brew formula · homebrew/core", description: "Python package manager", data: { type: "formula", name: "uv" }, installed: "0.13.17", versions: ["0.13.17", "0.14.0"], path: "/opt/homebrew/bin/uv" },
+	{ provider: "uv", ref: "~/.local/bin/uv", name: "uv", kind: "runtime", identity: "tool:uv", location: "~/.local/bin/uv", data: {}, installed: "0.12.1", versions: ["0.12.1", "0.14.0"], path: join(homedir(), ".local/bin/uv"), blocked: "Can't update itself: uv's own installer didn't put this copy there (fake)" },
 	{ provider: "brew", ref: "sketchpad", name: "Sketchpad", kind: "app", identity: "app:Sketchpad.app", location: "brew cask · /Applications/Sketchpad.app", description: "Drawing app (fake)", data: { type: "cask", name: "sketchpad" }, installed: "3.2.0", versions: ["3.1.4", "3.2.0", "3.3.0"], note: "updates itself too" },
 	{ provider: "sparkle", ref: "/Applications/Notebook.app", name: "Notebook", kind: "app", identity: "app:Notebook.app", location: "/Applications/Notebook.app", description: "Notes app with a Sparkle updater (fake)", data: { app: "/Applications/Notebook.app" }, installed: "5.1", versions: ["5.0", "5.1", "5.2"], handoff: true },
 	{ provider: "node", ref: "nvm", name: "Node.js", kind: "runtime", identity: "tool:node", location: "~/.nvm (nvm)", data: { manager: "nvm" }, installed: "22.11.0", versions: ["20.18.1", "22.11.0", "22.12.0"] },
@@ -117,7 +123,8 @@ function pause(ms: number, opts: RunOptions, deadline: number): Promise<"ok" | "
 /**
  * `upkeep-sandbox install <provider> <ref> <version>` and `upkeep-sandbox open <provider> <ref>`:
  * what a fake provider's update or rollback "runs". Prints progress like a package manager, takes
- * a moment (so it can be watched and cancelled) and changes only the fake catalog.
+ * a moment (so it can be watched and cancelled) and changes only the fake catalog. `trash
+ * <provider> <ref>` takes a fake copy away.
  */
 export async function fakeCommand(argv: string[], opts: RunOptions = {}): Promise<Result> {
 	const [, verb, provider, ref, version] = argv;
@@ -134,6 +141,14 @@ export async function fakeCommand(argv: string[], opts: RunOptions = {}): Promis
 	};
 	if (verb === "open") {
 		return (await say(`Sandbox: pretending to open ${s.name}'s own updater`)) ?? result({ out });
+	}
+	if (verb === "trash") {
+		const stopped = await say(`==> Sandbox: pretending to move ${s.name} ${s.installed} to the Trash`);
+		if (stopped) return stopped;
+		const w = world();
+		delete w[key(provider!, ref!)];
+		saveWorld(w);
+		return result({ out });
 	}
 	if (verb !== "install" || !version) return result({ code: 2, err: `${SANDBOX_TOOL}: unknown command ${argv.slice(1).join(" ")}` });
 	if (!s.versions.includes(version)) return result({ code: 1, out, err: `${SANDBOX_TOOL}: ${s.name} has no version ${version}` });

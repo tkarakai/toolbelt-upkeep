@@ -9,6 +9,7 @@
 import type { Action, ActionDeclaration, Dialog, Filter, FormDeclaration, GroupLabel, Line, LineAction, LogLine, Node, Row, Tone, View, ViewDeclaration } from "@toolbelt/sdk";
 import { LINE_LIMITS, PERSON, relative } from "@toolbelt/sdk";
 import { bulkUpdatable, hasUpdate, runnable, stepOf, type Engine, type Job, type Run } from "./lib/engine";
+import { copyName, newer, type Copy } from "./lib/copies";
 import { show, tilde } from "./lib/exec";
 import { RETENTION, type AuditEntry } from "./lib/store";
 import { KIND_LABEL, POLICY_LABEL, type Candidate, type Item, type Kind, type Note, type Plan } from "./lib/types";
@@ -19,7 +20,7 @@ import { SANDBOX_NOTE, sandboxed } from "./lib/sandbox";
 export type Review = { itemId: string; target?: string; loading: boolean; plan?: Plan; notes?: Note[]; error?: string; notesError?: string; /** The update started from this dialog. */ jobId?: string };
 export type RecipeDraft = { name: string; version: string; latest: string; update: string; repo: string };
 /** An open dialog and the screen it's on. */
-export type OpenDialog = { surface: string } & ({ kind: "review"; review: Review } | { kind: "bulk" } | { kind: "settings"; itemId: string } | { kind: "log"; jobId: string } | { kind: "history"; itemId: string } | { kind: "recipe"; draft: RecipeDraft } | { kind: "recipe-review"; itemId: string });
+export type OpenDialog = { surface: string } & ({ kind: "review"; review: Review } | { kind: "bulk" } | { kind: "settings"; itemId: string } | { kind: "log"; jobId: string } | { kind: "history"; itemId: string } | { kind: "copies" } | { kind: "remove-copy"; itemId: string } | { kind: "recipe"; draft: RecipeDraft } | { kind: "recipe-review"; itemId: string });
 /** Instance → its open dialog. Every person's screen shares `PERSON`; each agent acting has its own. */
 export type Dialogs = Map<string, OpenDialog>;
 
@@ -57,12 +58,16 @@ export const ACTIONS: Record<string, ActionDeclaration> = {
 	unpin: { effect: "write", revertible: true },
 	remove: { effect: "destructive", revertible: true, describe: "Stops watching: forgets the item's settings and recipe. Nothing is uninstalled" },
 	"remove-many": { effect: "destructive", revertible: true, describe: "Stops watching the rows: forgets their settings. Nothing is uninstalled" },
+	// Taking a spare copy of a tool away: the person's only, from a dialog that names the files.
+	"remove-copy": { effect: "view", agent: false, describe: "Opens a dialog with the files to move to the Trash and the copy that stays. Nothing moves until its button" },
+	"remove-copy-now": { effect: "external", agent: false, describe: "Moves this copy's files to the Trash, once the copy that stays is known to work" },
 	review: { effect: "view", describe: "Opens the review dialog: what will run and the release notes. Nothing runs until its Update now" },
 	notes: { effect: "view", describe: "Opens the release notes of the installed version" },
 	"review-safe": { effect: "view", describe: "Opens a dialog listing the ready updates. Nothing runs until its Update button" },
 	settings: OPENS,
 	history: OPENS,
 	log: OPENS,
+	copies: { effect: "view", describe: "Opens the list of tools and apps installed more than once, and which copy runs" },
 	"dialog-done": OPENS,
 	// Discover
 	scan: { effect: "write", describe: "Only reads: lists what's installed and compares it with the last scan" },
@@ -138,6 +143,12 @@ const SECTION_ORDER = Object.keys(SECTIONS) as Section[];
 
 type Status = { section: Section; tone: Tone; text: string; pulse?: boolean };
 
+/** A copy that can't be updated while another can take over. */
+function stuckCopy(engine: Engine, it: Item): string | null {
+	const r = engine.removal(it);
+	return r && `Remove this copy: ${copyName(r.keep)} takes over. Nothing can update this one`;
+}
+
 /** Why an update isn't in the one-click batch. */
 export function reviewReason(it: Item): string | null {
 	if (!hasUpdate(it) || bulkUpdatable(it)) return null;
@@ -150,17 +161,41 @@ export function reviewReason(it: Item): string | null {
 	return "needs review";
 }
 
+const DOING: Record<Job["type"], string> = { scan: "Scanning", check: "Checking", update: "Updating", rollback: "Rolling back", remove: "Removing this copy" };
+
+/** One copy as a line of details: who manages it, its version and place. */
+const copyLine = (c: Copy, runs: boolean, mine = false) => ({ label: `${c.manager ?? "Separate"}${mine ? ", this copy" : ""}${runs ? " (runs)" : ""}`, value: `${c.version ?? "version unknown"} · ${tilde(c.path)}`, mono: true });
+
+/** A tool installed more than once: how this copy relates to the others. */
+function copyNote(engine: Engine, it: Item | Candidate): { chip: string; text: string; list: { label: string; value: string; mono: boolean }[] } | null {
+	const c = engine.copiesOf(it);
+	if (!c) return null;
+	const runs = c.all[0];
+	const better = c.others.find((o) => newer(o, c.mine));
+	const text = c.first
+		? better
+			? `Separate copy: ${copyName(better)} is newer, but this one runs when you type ${c.commands[0]}`
+			: `This copy runs when you type ${c.commands[0]}, not ${copyName(c.others[0])}`
+		: `Typing ${c.commands[0]} runs ${copyName(runs)}, not this copy`;
+	return { chip: `${c.all.length} copies: ${c.first ? "this one runs" : "another runs"}`, text, list: c.all.map((o) => copyLine(o, o === runs, o === c.mine)) };
+}
+/** The same thing from another provider, when it isn't one of those copies (an app and its cask). */
+const siblingsLeft = <T extends Item | Candidate>(engine: Engine, it: T, siblings: T[]) => {
+	const c = engine.copiesOf(it);
+	return siblings.filter((s) => !c || !engine.copiesOf(s));
+};
+
 export function statusOf(engine: Engine, it: Item): Status {
 	const job = jobFor(engine, it.id);
 	const s = it.state;
-	if (job && job.type !== "check") return { section: "busy", tone: "info", pulse: true, text: job.state === "running" ? `${job.type === "rollback" ? "Rolling back" : "Updating"}… ${progressLine(job)}` : "Waiting to update…" };
+	if (job && job.type !== "check") return { section: "busy", tone: "info", pulse: true, text: job.state === "running" ? `${DOING[job.type]}… ${progressLine(job)}` : "Waiting to start…" };
 	const checking = job ? { pulse: true, text: job.state === "running" ? "Checking…" : "Waiting to check…" } : null;
 	const missing = engine.discovered?.diff?.missing.includes(it.id);
 	let st: Status;
 	if (!runnable(it)) st = { section: "attention", tone: "warning", text: it.reviewed ? "Its commands changed: review them before they run" : "Review its commands before they run" };
 	else if (s.error) st = { section: "attention", tone: "danger", text: `Check failed (${s.failures}×): ${s.error}` };
 	else if (s.eol?.past) st = { section: "attention", tone: "danger", text: "End of life: no more security fixes" };
-	else if (hasUpdate(it) && (s.blocked || s.needsAuth)) st = { section: "attention", tone: "warning", text: s.blocked ?? "Needs your password" };
+	else if (hasUpdate(it) && (s.blocked || s.needsAuth)) st = { section: "attention", tone: "warning", text: (s.blocked && stuckCopy(engine, it)) || (s.blocked ?? "Needs your password") };
 	else if (hasUpdate(it) && bulkUpdatable(it)) st = { section: "ready", tone: "warning", text: "Update available" };
 	else if (hasUpdate(it)) st = { section: "review", tone: "warning", text: `Update available: ${reviewReason(it)}` };
 	else if (s.blocked) st = { section: "attention", tone: "warning", text: s.blocked };
@@ -182,7 +217,9 @@ function chips(engine: Engine, it: Item): string[] {
 	if (s.needsAuth && hasUpdate(it)) out.push("password");
 	if (it.pinned) out.push("pinned");
 	if (it.skip && s.latest === it.skip) out.push("skipped");
-	for (const sib of engine.siblings(it)) out.push(`also: ${provider(sib.provider)?.label ?? sib.provider}`);
+	const copies = copyNote(engine, it);
+	if (copies) out.push(copies.chip);
+	for (const sib of siblingsLeft(engine, it, engine.siblings(it))) out.push(`also: ${provider(sib.provider)?.label ?? sib.provider}`);
 	return out;
 }
 
@@ -311,6 +348,7 @@ export function monitored(engine: Engine, surface: string, view: View, dialogs: 
 				]
 			: [{ id: "scan", label: "Scan this Mac", icon: "radar", primary: true, disabled: engine.jobs.some((j) => j.type === "scan" && active(j)) }],
 		children: [
+			...engine.notices.map((text): Node => ({ type: "card", title: "Upkeep recovered from a damaged file", tone: "warning", description: text, children: [] })),
 			...visibleRuns(engine, surface, view.instance).map((r) => runCard(engine, r)),
 			{
 				type: "table",
@@ -325,6 +363,7 @@ export function monitored(engine: Engine, surface: string, view: View, dialogs: 
 				rows,
 				actions: [
 					...UPDATE_ACTIONS,
+					{ id: "remove-copy", label: "Remove this copy…", icon: "copy-x", inline: true, primary: true, group: "update" },
 					{ id: "check", key: "c", label: "Check now", icon: "refresh-cw", inline: true, group: "update" },
 					REVIEW,
 					{ id: "notes", key: "n", label: "Release notes", icon: "file-text", group: "update" },
@@ -356,6 +395,8 @@ function itemRow(engine: Engine, it: Item, st: Status): Row {
 	const canRollback = !!(s.previous && p?.rollback?.(it, s.previous));
 	const update = offeredUpdate(engine, it);
 	const unreviewed = !runnable(it);
+	const copies = copyNote(engine, it);
+	const siblings = siblingsLeft(engine, it, engine.siblings(it));
 	const recent = engine.audit.filter((e) => e.item === it.id && e.event !== "started").slice(-5).reverse();
 	const section: GroupLabel = { id: st.section, label: SECTIONS[st.section].label, icon: SECTIONS[st.section].icon, muted: st.section === "ok" || st.section === "held" };
 	return {
@@ -371,6 +412,7 @@ function itemRow(engine: Engine, it: Item, st: Status): Row {
 		actions: [
 			...(unreviewed ? ["review-recipe"] : []),
 			...(update ? [update] : []),
+			...(engine.removal(it) && !(job && job.type !== "check") ? ["remove-copy"] : []),
 			...(unreviewed ? [] : ["check"]),
 			...(s.outdated && !update ? ["review"] : []),
 			...(!s.outdated ? ["notes"] : []),
@@ -384,12 +426,13 @@ function itemRow(engine: Engine, it: Item, st: Status): Row {
 		details: [
 			...(job
 				? [
-						{ section: "Now", label: job.type === "check" ? "Checking" : job.type === "rollback" ? "Rolling back" : "Updating", value: progressLine(job), dot: { color: "info" as Tone, pulse: true } },
+						{ section: "Now", label: DOING[job.type], value: progressLine(job), dot: { color: "info" as Tone, pulse: true } },
 						...(job.startedAt ? [{ section: "Now", label: "Started", value: relative(job.startedAt) }] : []),
 					]
 				: []),
 			{ section: "Status", label: "Status", value: st.text, tone: st.tone === "success" ? undefined : st.tone },
 			{ section: "Status", label: "Installed → newest", value: `${s.installed ?? "?"} → ${s.latest ?? "?"}`, mono: true },
+			...(copies ? [{ section: "Copies", label: "Which one runs", value: copies.text }, ...copies.list.map((l) => ({ section: "Copies", ...l }))] : []),
 			...(s.error ? [{ section: "Status", label: "Last error", value: `${s.error} (${s.failures} in a row; retrying ${relative(s.nextAt)})`, tone: "danger" as Tone }] : []),
 			...(s.eol ? [{ section: "Status", label: "End of life", value: s.eol.past ? `Yes${s.eol.at ? `, since ${s.eol.at}` : ""}` : (s.eol.at ?? "—") }] : []),
 			...(s.beyond ? [{ section: "Status", label: "Outside your channel", value: `${s.beyond} is newer (change the channel in Settings…)` }] : []),
@@ -402,7 +445,7 @@ function itemRow(engine: Engine, it: Item, st: Status): Row {
 			{ section: "How it updates", label: "Provider", value: p?.label ?? it.provider },
 			{ section: "How it updates", label: "Checks with", value: recipe?.check ?? "—", mono: true, copy: true },
 			{ section: "How it updates", label: "Updates with", value: recipe?.update ?? "—", mono: true, copy: true },
-			...(engine.siblings(it).length ? [{ section: "How it updates", label: "Also installed via", value: engine.siblings(it).map((x) => `${provider(x.provider)?.label}: ${x.location ?? x.ref}`).join("\n") }] : []),
+			...(siblings.length ? [{ section: "How it updates", label: "Also installed via", value: siblings.map((x) => `${provider(x.provider)?.label}: ${x.location ?? x.ref}`).join("\n") }] : []),
 			...recent.map((e) => ({ section: "Recent", label: `${EVENT[e.event]} · ${relative(e.at)}`, value: e.text, tone: e.tone === "default" || e.tone === "info" ? undefined : e.tone })),
 			...(it.location ? [{ section: "About", label: "Where", value: it.location, mono: true, copy: true }] : []),
 			...(it.description ? [{ section: "About", label: "About", value: it.description }] : []),
@@ -431,7 +474,8 @@ export function discover(engine: Engine, surface: string, view: View, dialogs: D
 	for (const c of d?.candidates ?? []) {
 		if (!matches(q, c.name, c.location, c.description, label(c))) continue;
 		const watched = !!engine.item(c.id);
-		const others = (byIdentity.get(c.identity) ?? []).filter((x) => x.id !== c.id);
+		const others = siblingsLeft(engine, c, (byIdentity.get(c.identity) ?? []).filter((x) => x.id !== c.id));
+		const copies = copyNote(engine, c);
 		const section = watched ? SECTION.watching : added.has(c.id) ? SECTION.new : SECTION.unwatched;
 		const ch = changed.get(c.id);
 		rows.push({
@@ -439,15 +483,16 @@ export function discover(engine: Engine, surface: string, view: View, dialogs: D
 			group: group(section, c),
 			sort: [sectionOrder.indexOf(section), order(c), c.name],
 			cells: {
-				name: { text: c.name, sub: c.location, dot: watched ? "success" : section === SECTION.new ? "info" : others.length ? "warning" : "muted", icon: appIcon(c) },
+				name: { text: c.name, sub: c.location, dot: watched ? "success" : section === SECTION.new ? "info" : others.length || copies ? "warning" : "muted", icon: appIcon(c) },
 				version: { text: c.installed ?? "—", mono: true, sub: ch ? `was ${ch.from ?? "?"}` : undefined },
-				notes: { text: watched ? "Watching" : (c.note ?? ""), tone: watched ? "success" : "muted", chips: [...(section === SECTION.new ? ["new"] : []), ...others.map((o) => `also: ${label(o)}`)] },
+				notes: { text: watched ? "Watching" : (c.note ?? ""), tone: watched ? "success" : "muted", chips: [...(section === SECTION.new ? ["new"] : []), ...(copies ? [copies.chip] : []), ...others.map((o) => `also: ${label(o)}`)] },
 			},
 			actions: watched ? ["remove"] : ["monitor"],
 			details: [
 				{ label: "Where", value: c.location ?? "—", mono: true },
 				...(c.description ? [{ label: "About", value: c.description }] : []),
 				{ label: "Version", value: ch ? `${c.installed ?? "—"} (was ${ch.from ?? "?"})` : (c.installed ?? "—"), mono: true },
+				...(copies ? [{ label: "Which one runs", value: copies.text }, ...copies.list] : []),
 				...(others.length ? [{ label: "Also installed via", value: others.map((o) => `${label(o)}: ${o.location ?? o.ref}`).join("\n") }] : []),
 				...(c.note ? [{ label: "Note", value: c.note }] : []),
 			],
@@ -472,6 +517,7 @@ export function discover(engine: Engine, surface: string, view: View, dialogs: D
 		rows.push({ id: `gone:${c.id}`, group: group(SECTION.gone, c), sort: [sectionOrder.indexOf(SECTION.gone), order(c), c.name], cells: { name: { text: c.name, sub: c.location, dot: "muted" }, version: { text: c.installed ?? "—", mono: true }, notes: { text: "No longer found", tone: "muted" } }, actions: [], details: [{ label: "Where it was", value: c.location ?? "—", mono: true }] });
 	}
 	rows.sort((a, b) => a.sort[0] - b.sort[0] || a.sort[1] - b.sort[1] || a.sort[2].localeCompare(b.sort[2]));
+	const twice = engine.copies.length + (d?.apps?.length ?? 0);
 	const freshNew = [...added].filter((id) => !engine.item(id));
 	const errors = Object.entries(d?.errors ?? {});
 	const summary = scanning ? "Scanning this Mac…" : d ? [`${d.candidates.length} found ${relative(d.at)}`, errors.length ? `${errors.length} provider${errors.length > 1 ? "s" : ""} failed: ${errors.map(([p]) => provider(p)?.label ?? p).join(", ")}` : ""].filter(Boolean).join(" · ") : "";
@@ -480,6 +526,7 @@ export function discover(engine: Engine, surface: string, view: View, dialogs: D
 		search: { placeholder: "Filter by name, folder, provider…" },
 		summary,
 		actions: [
+			...(twice ? [{ id: "copies", label: `Installed twice (${twice})`, icon: "copy" }] : []),
 			...(freshNew.length ? [{ id: "monitor-new", label: `Watch ${freshNew.length} new`, icon: "eye" }] : []),
 			{ id: "scan", label: d ? "Scan again" : "Scan this Mac", icon: "radar", primary: !d, disabled: scanning },
 		],
@@ -824,6 +871,12 @@ function dialogNode(engine: Engine, d: OpenDialog, instance: string): Dialog | u
 				actions: [{ id: "dialog-done", label: "Done", primary: true }],
 			};
 		}
+		case "copies":
+			return copiesDialog(engine);
+		case "remove-copy": {
+			const it = engine.item(d.itemId);
+			return it && removeCopyDialog(engine, it);
+		}
 		case "log": {
 			const job = engine.jobs.find((j) => j.id === d.jobId);
 			const lines: LogLine[] = job ? job.lines : engine.store.readLog(d.jobId).map((l) => ({ text: l.replace(/^\S+Z /, ""), at: Date.parse(l.split(" ")[0]) || undefined }));
@@ -877,6 +930,39 @@ function dialogNode(engine: Engine, d: OpenDialog, instance: string): Dialog | u
 }
 
 const recipeLines = (r: Record<string, string>): LogLine[] => [{ text: `# check: $ ${r.version || "…"}` }, { text: `# check: $ ${r.latest || "…"}` }, { text: `# update: $ ${r.update || "…"}`, tone: "warning" }];
+
+/** Everything installed more than once: facts only, since only the person knows what uses which. */
+function copiesDialog(engine: Engine): Dialog {
+	const tools = engine.copies.map((d) => ({ d, all: engine.withVersions(d) }));
+	const apps = engine.discovered?.apps ?? [];
+	const children: Node[] = [
+		{ type: "text", text: "The first copy is the one that runs when you type the command. Two copies can be right: other software may need its own.", tone: "muted" },
+		...tools.map(({ d, all }): Node => {
+			const better = all.slice(1).find((c) => newer(c, all[0]));
+			return { type: "card", title: d.name, description: [d.commands.length > 1 ? `Commands: ${d.commands.slice(0, 6).join(", ")}${d.commands.length > 6 ? ` +${d.commands.length - 6}` : ""}` : "", better ? "An older copy runs" : ""].filter(Boolean).join(" · ") || undefined, children: [{ type: "details", items: all.map((c, i) => copyLine(c, i === 0)) }] };
+		}),
+		...apps.map((a): Node => ({ type: "card", title: a.name, description: "The same app in two places", children: [{ type: "details", items: a.copies.map((c) => ({ label: c.version ?? "version unknown", value: tilde(c.path) })) }] })),
+	];
+	if (!tools.length && !apps.length) children.splice(0, 1, { type: "text", text: "Nothing is installed more than once.", tone: "muted" });
+	return { id: "copies", title: "Installed more than once", wide: true, children, actions: [{ id: "dialog-done", label: "Done", primary: true }] };
+}
+
+function removeCopyDialog(engine: Engine, it: Item): Dialog {
+	const r = engine.removal(it);
+	if (!r) return { id: "remove-copy", title: `${it.name}: remove this copy`, children: [{ type: "text", text: "No other copy can take over any more, so this one stays.", tone: "warning" }] };
+	return {
+		id: "remove-copy",
+		title: `Remove this copy of ${it.name}?`,
+		description: `${copyName(r.keep)} takes over.`,
+		wide: true,
+		children: [
+			{ type: "details", items: [...r.files.map((f) => ({ label: "To the Trash", value: tilde(f), mono: true })), { label: "Its version", value: it.state.installed ?? "?", mono: true }, { label: "Stays", value: `${tilde(r.keep.path)} · ${r.keep.version}`, mono: true }] },
+			{ type: "text", text: `Upkeep first runs the copy that stays, to be sure it works. Then it moves the files and stops watching this copy.` },
+			{ type: "text", text: `Anything set up with the full path ${tilde(r.files[0])} stops working; put the files back from the Trash if you miss them. Terminals already open may need a new window.`, tone: "muted" },
+		],
+		actions: [{ id: "remove-copy-now", label: "Move to Trash", icon: "trash", tone: "destructive" }],
+	};
+}
 
 /** "Update N ready", reviewed: what will run, and what's left out and why. */
 function bulkDialog(engine: Engine): Dialog {

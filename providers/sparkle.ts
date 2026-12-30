@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { home, tilde } from "../lib/exec";
 import { decode, htmlToText } from "../lib/notes";
 import { compare, isPrerelease } from "../lib/version";
+import { sandboxed } from "../lib/sandbox";
 import type { Candidate, Ctx, Item, Note, Plan, Provider } from "../lib/types";
 
 export type AppcastItem = { version: string; short?: string; title?: string; date?: string; notes?: string; notesUrl?: string; channel?: string; minSystem?: string; url?: string };
@@ -67,13 +68,28 @@ async function appcast(item: Item, ctx: Ctx) {
 	return items.filter((it) => onChannel(it, item.channel) && (item.channel === "beta" || !isPrerelease(it.short ?? it.version)));
 }
 
+const installed = () => appDirs().flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".app")).map((f) => join(d, f)));
+
+/** Every app in the Applications folders, to find those installed twice. */
+export async function installedApps(ctx: Ctx): Promise<{ path: string; bundleId?: string; name: string; version?: string }[]> {
+	if (sandboxed()) return [];
+	const apps = installed();
+	const out = [];
+	for (let i = 0; i < apps.length; i += 12)
+		out.push(...(await Promise.all(apps.slice(i, i + 12).map(async (path) => {
+			const p = await readPlist(path, ctx);
+			return { path, bundleId: p?.CFBundleIdentifier, name: p?.CFBundleDisplayName || p?.CFBundleName || path.split("/").pop()!.replace(/\.app$/, ""), version: p?.CFBundleShortVersionString };
+		}))));
+	return out;
+}
+
 export const sparkleProvider: Provider = {
 	id: "sparkle",
 	label: "Sparkle apps",
 	available: async () => true,
 	async discover(ctx) {
 		const out: Candidate[] = [];
-		const apps = appDirs().flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".app")).map((f) => join(d, f)));
+		const apps = installed();
 		for (let i = 0; i < apps.length; i += 12) {
 			await Promise.all(
 				apps.slice(i, i + 12).map(async (app) => {

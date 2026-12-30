@@ -1,14 +1,17 @@
 // The engine: items, the job queue, the schedule, and the check / update / rollback flows with
 // their safety rules. The UI (ui.ts) only reads its state and calls its methods.
 import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { askedForPassword, baseEnv, output, run, show } from "./exec";
-import { Store, type AuditEntry, type Discovered, type ScanDiff, type Settings, type Tone } from "./store";
+import { uptime } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { askedForPassword, baseEnv, groupAlive, output, run, show, tilde } from "./exec";
+import { Store, type AuditEntry, type Discovered, type Running, type ScanDiff, type Settings, type Tone } from "./store";
+import { appCopies, askVersion, copyName, findCopies, isCopy, newer, present, type Copy, type Duplicate } from "./copies";
 import { change, compare, policyAllows, type Change } from "./version";
 import type { Candidate, Check, Ctx, Item, Plan, Step } from "./types";
 import { provider, providers } from "../providers";
 import { noNetwork, sandboxed } from "./sandbox";
 import { setProviderSettings } from "../providers/shared";
+import { installedApps } from "../providers/sparkle";
 import { gitPrecheck } from "../providers/git";
 import { recipeHash } from "../providers/custom";
 
@@ -16,7 +19,7 @@ import { recipeHash } from "../providers/custom";
 export type By = "you" | "agent" | "schedule" | "auto";
 /** Started by the person, directly or through an agent: interactive, never unattended. */
 export const interactive = (by: By) => by === "you" || by === "agent";
-export type JobType = "scan" | "check" | "update" | "rollback";
+export type JobType = "scan" | "check" | "update" | "rollback" | "remove";
 export type LogLine = { text: string; at?: number; tone?: Tone };
 export type Job = {
 	id: string;
@@ -36,6 +39,10 @@ export type Job = {
 	abort: AbortController;
 	/** The run this job belongs to. */
 	run: string;
+	/** A check that finds out how an interrupted update or rollback ended. */
+	resume?: Running;
+	/** A check after something was stopped or interrupted: never starts an automatic update. */
+	recheck?: boolean;
 	/** Checks: whether the item had an update, and which, before this check. */
 	before?: { update: boolean; latest?: string };
 	/** Checks: what this check found. */
@@ -130,6 +137,11 @@ export class Engine {
 	/** Called when a run finishes (all its jobs ended). */
 	onRunDone?: (run: Run) => void;
 	audit: AuditEntry[];
+	/** What the person should know since this start, such as a damaged file. */
+	notices: string[] = [];
+	/** Tools installed more than once; looked up again after every run. */
+	copies: Duplicate[] = [];
+	private running: Running[];
 	private seq = 0;
 	private timer?: ReturnType<typeof setInterval>;
 	private initialTick?: ReturnType<typeof setTimeout>;
@@ -146,7 +158,8 @@ export class Engine {
 		this.discovered = store.discovered();
 		this.audit = store.recentAudit();
 		setProviderSettings(this.settings);
-		// Jobs don't survive a restart; nothing is half-done in the files.
+		// Jobs don't survive a restart, but the updates that were under way are known.
+		this.running = store.running();
 		this.askpass = join(store.dir, "askpass.sh");
 		writeFileSync(this.askpass, ASKPASS, { mode: 0o700 });
 		chmodSync(this.askpass, 0o700);
@@ -157,6 +170,9 @@ export class Engine {
 		// A staged candidate must not poll or mutate external software before promotion.
 		this.quiescing = mode === "probe";
 		if (this.quiescing) return;
+		this.reportDamage();
+		this.findCopies();
+		this.resumeInterrupted();
 		this.timer = setInterval(() => this.tick(), 30_000);
 		this.initialTick = setTimeout(() => this.tick(), 3000);
 	}
@@ -172,6 +188,90 @@ export class Engine {
 		this.quiescing = true;
 		this.stop();
 		return { ready: true };
+	}
+
+	// ── recovery ─────────────────────────────────────────────────────────
+	/** Files that couldn't be read at start: save what was recovered, and say so. */
+	private reportDamage() {
+		for (const d of this.store.damage.splice(0)) {
+			const what = d.file === "items.json" ? "what you watch" : "your settings";
+			try {
+				if (d.file === "items.json") this.store.saveItems(this.items);
+				else this.store.saveSettings(this.settings);
+			} catch (err) {
+				console.error(`upkeep: can't save ${d.file}:`, err); // the next save tries again
+			}
+			const text = d.restored
+				? `Upkeep's file with ${what} (${d.file}) was damaged or missing. It was restored from its copy.`
+				: `Upkeep's file with ${what} (${d.file}) couldn't be read, and there was no usable copy, so ${d.file === "items.json" ? "the list starts empty" : "settings are back to their defaults"}. The damaged file is kept in Upkeep's data folder; ToolBelt's History may have an earlier version to restore.`;
+			this.notices.push(text);
+			this.record({ event: "changed", text, tone: d.restored ? "warning" : "danger" });
+		}
+	}
+
+	/** Updates that Upkeep didn't see the end of: look at how they ended, never run them again. */
+	private resumeInterrupted() {
+		for (const r of [...this.running]) {
+			if (this.jobs.some((j) => (j.id === r.job || j.resume === r) && (j.state === "queued" || j.state === "running"))) continue;
+			const it = this.item(r.item);
+			const j = it && runnable(it) && this.enqueue("check", it, "schedule");
+			if (j) {
+				j.resume = r;
+				j.recheck = true;
+				j.title = `Check ${it.name} after an interrupted ${r.type}`;
+			} else this.ended(r.job); // no longer watched, or a recipe not reviewed since
+		}
+	}
+
+	private async runResume(j: Job, it: Item) {
+		const r = j.resume!;
+		const what = `Upkeep stopped during ${r.type === "update" ? "an update" : "a rollback"} (${r.from ?? "?"} → ${r.target})`;
+		try {
+			// Its commands may have outlived Upkeep (but not a restart of this Mac).
+			const alive = () => !!r.pid && r.at > Date.now() - uptime() * 1000 && groupAlive(r.pid);
+			if (alive()) this.log(j, `${what}. Its command is still running; waiting for it to finish…`, "warning");
+			for (const end = Date.now() + 30 * MIN; alive() && Date.now() < end; ) {
+				if (j.abort.signal.aborted) throw new Error("Cancelled");
+				await Bun.sleep(500);
+			}
+			await this.runCheck(j, it);
+		} catch (e) {
+			this.record({ event: r.type, item: it.id, name: it.name, text: `${what}. How it ended isn't known: ${(e as Error).message}`, tone: "warning", job: j.id, by: j.by });
+			throw e;
+		}
+		const got = it.state.installed;
+		const same = got === r.from;
+		const done = !same && (it.provider === "git" || (!!got && (r.type === "update" ? compare(got, r.target) >= 0 : compare(got, r.target) === 0)));
+		if (!same && r.from) it.state.previous = r.type === "update" ? r.from : undefined;
+		this.save();
+		j.result = done ? `${what}, but it finished: it's at ${got}` : same ? `${what}. It's still at ${got ?? "?"}: start it again` : `${what}. It's at ${got ?? "?"} now, not ${r.target}`;
+		j.tone = done ? "success" : "warning";
+		this.record({ event: r.type, item: it.id, name: it.name, text: j.result, tone: j.tone, job: j.id, by: j.by, detail: { from: r.from ?? "", to: got ?? "" } });
+	}
+
+	/** Note on disk that commands are about to change something. If that fails, they don't run. */
+	private begin(j: Job, it: Item, target: string) {
+		this.running.push({ job: j.id, type: j.type as Running["type"], item: it.id, from: it.state.installed, target, at: Date.now() });
+		this.store.saveRunning(this.running);
+	}
+	private started(job: string, pid: number) {
+		const r = this.running.find((x) => x.job === job);
+		if (!r) return;
+		r.pid = pid;
+		try {
+			this.store.saveRunning(this.running);
+		} catch (err) {
+			console.error("upkeep: can't note a running command:", err);
+		}
+	}
+	private ended(job: string) {
+		if (!this.running.some((r) => r.job === job)) return;
+		this.running = this.running.filter((r) => r.job !== job);
+		try {
+			this.store.saveRunning(this.running);
+		} catch (err) {
+			console.error("upkeep: can't clear a finished command:", err);
+		}
 	}
 
 	// ── persistence and audit ────────────────────────────────────────────
@@ -206,6 +306,72 @@ export class Engine {
 	interval = (it: Item) => (it.intervalHours ?? this.settings.intervalHours) * HOUR;
 	/** Other items that are the same thing from another installer. */
 	siblings = (it: Item | Candidate) => this.items.filter((o) => o.identity === it.identity && o.id !== it.id);
+
+	// ── copies of the same tool ───────────────────────────────────────────
+	private findCopies() {
+		try {
+			this.copies = findCopies();
+		} catch (err) {
+			console.error("upkeep: can't look for tools installed twice:", err);
+		}
+	}
+
+	/** A tool's copies, with the versions only their items know. */
+	withVersions = (d: Duplicate) => d.copies.map((c): Copy => ({ ...c, version: c.version ?? this.items.find((i) => isCopy(c, i))?.state.installed ?? this.discovered?.candidates.find((x) => isCopy(c, x))?.installed }));
+
+	/** This item among the copies of its tool, when there are several. The first copy runs. */
+	copiesOf(it: Item | Candidate): { mine: Copy; others: Copy[]; all: Copy[]; commands: string[]; first: boolean } | null {
+		for (const d of this.copies) {
+			const i = d.copies.findIndex((c) => isCopy(c, it));
+			if (i < 0) continue;
+			const all = this.withVersions(d);
+			return { mine: all[i], others: all.filter((_, n) => n !== i), all, commands: d.commands, first: i === 0 };
+		}
+		return null;
+	}
+
+	/** What removing this copy would move to the Trash, and the copy that takes over. Null unless
+	 * a package manager's copy, no older than this one, has every one of its commands. */
+	removal(it: Item): { files: string[]; step: Step; keep: Copy; commands: string[] } | null {
+		const r = provider(it.provider)?.removal?.(it);
+		const c = r?.files.length ? this.copiesOf(it) : null;
+		if (!r || !c || r.files.some((f) => !c.commands.includes(basename(f)))) return null;
+		const keep = c.others.find((o) => o.manager && o.version && !newer(c.mine, o));
+		return keep && c.mine.version ? { ...r, keep, commands: r.files.map((f) => basename(f)) } : null;
+	}
+
+	/** Move a spare copy to the Trash. Only for the person, who saw the files; nothing else calls it. */
+	private async runRemove(j: Job, it: Item) {
+		if (j.by !== "you") throw new Error("Only you can remove a copy");
+		const ctx = this.ctx(j);
+		this.findCopies();
+		const r = this.removal(it);
+		if (!r) throw new Error("Nothing was removed: no other copy can take over any more");
+		const other = this.active().find((x) => x !== j && x.type !== "check" && x.itemId && (this.item(x.itemId)?.identity === it.identity || x.type === "remove"));
+		if (other) throw new Error(`Nothing was removed: wait for “${other.title}” to finish`);
+		// The copy that stays must work, in every command, before anything moves.
+		for (const c of r.commands) {
+			const path = join(dirname(r.keep.path), c);
+			const v = await askVersion(path, ctx).catch((e) => {
+				throw new Error(`Nothing was removed: ${tilde(path)} doesn't work (${(e as Error).message})`);
+			});
+			if (compare(v, it.state.installed!) < 0) throw new Error(`Nothing was removed: ${tilde(path)} is at ${v}, older than this copy`);
+			this.log(j, `${tilde(path)} works: ${v}`, "success");
+		}
+		const files = r.files.map(tilde).join(" and ");
+		await this.step(j, ctx, r.step, it);
+		const left = r.files.filter(present);
+		if (left.length) throw new Error(`${left.map(tilde).join(" and ")} ${left.length === 1 ? "is" : "are"} still there. Anything already moved is in the Trash`);
+		// Its row and its place in the last scan go; the software that stays keeps its own.
+		this.items = this.items.filter((i) => i !== it);
+		if (this.discovered) this.store.saveDiscovered((this.discovered = { ...this.discovered, candidates: this.discovered.candidates.filter((x) => x.id !== it.id) }));
+		this.save();
+		this.findCopies();
+		const watched = this.items.some((i) => isCopy(r.keep, i));
+		j.result = `Moved ${files} to the Trash. ${r.commands[0]} is now ${copyName(r.keep)}${watched ? "" : "; watch it in Discover to keep it updated"}`;
+		j.tone = "success";
+		this.record({ event: "removed", item: it.id, name: it.name, text: j.result, tone: "success", job: j.id, by: j.by, detail: { files: r.files.join("\n"), kept: r.keep.path } });
+	}
 
 	// ── items ─────────────────────────────────────────────────────────────
 	/** Starts watching; checks the new items in one run (recipes only once reviewed). */
@@ -273,10 +439,10 @@ export class Engine {
 		if (it && this.jobs.some((j) => j.itemId === it.id && j.type === type && (j.state === "queued" || j.state === "running"))) return null;
 		const p = it ? provider(it.provider) : undefined;
 		const id = `${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${type}-${++this.seq}`;
-		const verb = { scan: "Scan this Mac", check: "Check", update: "Update", rollback: "Roll back" }[type];
+		const verb = { scan: "Scan this Mac", check: "Check", update: "Update", rollback: "Roll back", remove: "Remove a copy of" }[type];
 		const title = it ? `${verb} ${it.name}` : verb;
 		const r = run ?? this.startRun(type, title, by, surface);
-		const job: Job = { id, type, itemId: it?.id, title, by, state: "queued", queuedAt: Date.now(), lines: [], group: type === "scan" ? "scan" : p?.serial ? p.id : (it?.id ?? id), target, abort: new AbortController(), run: r.id };
+		const job: Job = { id, type, itemId: it?.id, title, by, state: "queued", queuedAt: Date.now(), lines: [], group: type === "scan" ? "scan" : p?.lock ? p.lock : p?.serial ? p.id : (it?.id ?? id), target, abort: new AbortController(), run: r.id };
 		r.jobs.push(id);
 		this.jobs.push(job);
 		// Keep finished jobs of unfinished runs; otherwise the newest 60.
@@ -335,6 +501,7 @@ export class Engine {
 		j.result = result;
 		j.tone = tone;
 		j.endedAt = Date.now();
+		this.ended(j.resume?.job ?? j.id);
 		this.log(j, result, tone === "danger" ? "danger" : tone === "success" ? "success" : "muted");
 		if (j.quiet)
 			try {
@@ -353,6 +520,7 @@ export class Engine {
 		const jobs = this.jobsOf(r);
 		if (jobs.some((j) => j.state === "queued" || j.state === "running")) return;
 		r.endedAt = Date.now();
+		this.findCopies();
 		r.summary = summarize(r, jobs, this);
 		// Runs of several jobs record a summary; so does a run with quiet checks, which record
 		// nothing else.
@@ -365,17 +533,17 @@ export class Engine {
 
 	/** What providers get: commands and fetches, logged to the job. */
 	private ctx(j: Job, extraEnv: Record<string, string | undefined> = {}): Ctx {
-		const verbose = j.type === "update" || j.type === "rollback";
+		const verbose = j.type !== "check" && j.type !== "scan";
 		const env = baseEnv(extraEnv);
 		const c: Ctx = {
 			signal: j.abort.signal,
 			run: (argv, opts = {}) => {
 				this.log(j, `$ ${show(argv)}`, "info");
-				return run(argv, { env: { ...env, ...opts.env }, signal: j.abort.signal, ...opts, onLine: verbose ? (l) => this.log(j, l.text, l.stream === "err" ? "muted" : undefined) : undefined });
+				return run(argv, { signal: j.abort.signal, ...opts, env: { ...env, ...opts.env }, onLine: verbose ? (l) => this.log(j, l.text, l.stream === "err" ? "muted" : undefined) : undefined });
 			},
 			output: (argv, opts = {}) => {
 				this.log(j, `$ ${show(argv)}`, "info");
-				return output(argv, { env: { ...env, ...opts.env }, signal: j.abort.signal, ...opts });
+				return output(argv, { signal: j.abort.signal, ...opts, env: { ...env, ...opts.env } });
 			},
 			json: async (url, init) => JSON.parse(await this.fetchText(j, url, init?.headers)),
 			text: (url) => this.fetchText(j, url),
@@ -398,19 +566,25 @@ export class Engine {
 			else {
 				const it = this.item(j.itemId!);
 				if (!it) return this.finish(j, "cancelled", "The item was removed", "muted");
-				if (j.type === "check") await this.runCheck(j, it);
+				if (j.resume) await this.runResume(j, it);
+				else if (j.type === "check") await this.runCheck(j, it);
 				else if (j.type === "update") await this.runUpdate(j, it);
+				else if (j.type === "remove") await this.runRemove(j, it);
 				else await this.runRollback(j, it);
 			}
 		} catch (e) {
 			const msg = (e as Error).message ?? String(e);
 			const cancelled = j.abort.signal.aborted;
+			const ran = this.running.some((r) => r.job === j.id && r.pid);
 			if (cancelled) this.finish(j, "cancelled", "Cancelled", "muted");
 			else this.finish(j, "failed", msg, "danger");
 			// Checks record their own failures; updates, rollbacks and scans are recorded here.
 			if (j.type !== "check") {
 				const it = j.itemId ? this.item(j.itemId) : undefined;
-				this.record({ event: cancelled ? "cancelled" : j.type === "scan" ? "scan" : j.type, item: it?.id, name: it?.name, text: cancelled ? `${j.title}: cancelled` : `${j.title} failed: ${msg}`, tone: cancelled ? "muted" : "danger", job: j.id, by: j.by });
+				this.record({ event: cancelled ? "cancelled" : j.type === "remove" ? "removed" : j.type, item: it?.id, name: it?.name, text: cancelled ? `${j.title}: cancelled` : `${j.title} failed: ${msg}`, tone: cancelled ? "muted" : "danger", job: j.id, by: j.by });
+				// Stopped partway: look at what's installed now, quietly.
+				const again = ran && it && !it.state.needsAuth ? this.enqueue("check", it, "schedule") : null;
+				if (again) again.recheck = true;
 			}
 		}
 		if (j.state === "running") this.finish(j, "done", j.result ?? "Done", j.tone ?? "success");
@@ -435,7 +609,8 @@ export class Engine {
 			}),
 		);
 		const diff = scanDiff(this.discovered, candidates, errors, this.items);
-		this.discovered = { at: Date.now(), candidates, errors, diff };
+		const apps = await installedApps(ctx).then(appCopies, (e) => (this.log(j, `Apps installed twice: ${(e as Error).message}`, "danger"), []));
+		this.discovered = { at: Date.now(), candidates, errors, diff, apps };
 		this.store.saveDiscovered(this.discovered);
 		const run = this.runOf(j);
 		if (run) run.diff = diff;
@@ -459,7 +634,7 @@ export class Engine {
 		} catch (e) {
 			if (j.abort.signal.aborted) throw e;
 			// The same failure again, on schedule, is quiet too.
-			j.quiet = j.by === "schedule" && it.state.error === (e as Error).message;
+			j.quiet = j.by === "schedule" && !j.resume && it.state.error === (e as Error).message;
 			it.state.failures++;
 			it.state.error = (e as Error).message;
 			it.state.checkedAt = Date.now();
@@ -477,10 +652,10 @@ export class Engine {
 		j.tone = tone;
 		j.found = hasUpdate(it) ? (j.before!.update && j.before!.latest === s.latest ? "update" : "new-update") : s.outdated ? "held" : "ok";
 		// A scheduled check that changed nothing about the item isn't worth an entry of its own.
-		j.quiet = j.by === "schedule" && !was.failing && was.installed === s.installed && j.before!.latest === s.latest && was.blocked === s.blocked;
-		if (!j.quiet) this.record({ event: "check", item: it.id, name: it.name, text: j.result, tone, job: j.id, by: j.by, detail: { installed: s.installed ?? "", latest: s.latest ?? "", took: `${s.checkMs} ms` } });
+		j.quiet = j.by === "schedule" && !j.resume && !was.failing && was.installed === s.installed && j.before!.latest === s.latest && was.blocked === s.blocked;
+		if (!j.quiet && !j.resume) this.record({ event: "check", item: it.id, name: it.name, text: j.result, tone, job: j.id, by: j.by, detail: { installed: s.installed ?? "", latest: s.latest ?? "", took: `${s.checkMs} ms` } });
 		// A scheduled check that found an update may start an automatic one.
-		if (j.by === "schedule" && hasUpdate(it)) {
+		if (j.by === "schedule" && !j.recheck && hasUpdate(it)) {
 			const why = autoBlocker(it, this.settings, { onAC: await onAC(), hour: new Date().getHours() });
 			if (!why) this.enqueue("update", it, "auto", s.latest);
 		}
@@ -519,8 +694,8 @@ export class Engine {
 	quietCtx(): Ctx {
 		const env = baseEnv();
 		return {
-			run: (argv, opts = {}) => run(argv, { env, ...opts }),
-			output: (argv, opts = {}) => output(argv, { env, ...opts }),
+			run: (argv, opts = {}) => run(argv, { ...opts, env: { ...env, ...opts.env } }),
+			output: (argv, opts = {}) => output(argv, { ...opts, env: { ...env, ...opts.env } }),
 			json: async (url, init) => {
 				if (sandboxed()) noNetwork(url);
 				const res = await fetch(url, { headers: { "User-Agent": UA, ...init?.headers }, signal: AbortSignal.timeout(30_000) });
@@ -582,6 +757,7 @@ export class Engine {
 			if (teamBefore) this.log(j, `Signed by team ${teamBefore}`, "muted");
 		}
 
+		if (!plan.handoff) this.begin(j, it, target);
 		try {
 			for (const step of plan.steps) await this.step(j, ctx, step, it);
 		} finally {
@@ -599,7 +775,19 @@ export class Engine {
 
 		// Did it work? Check again, compare versions and the signature.
 		this.log(j, "Checking the result…", "muted");
-		const after = await provider(it.provider)!.check(it, ctx);
+		let after: Check;
+		try {
+			after = await provider(it.provider)!.check(it, ctx);
+		} catch (e) {
+			if (j.abort.signal.aborted) throw e;
+			// The commands succeeded; only reading the result didn't (offline, a rate limit…).
+			it.state.nextAt = Date.now() + 10 * MIN;
+			this.save();
+			j.result = `Ran without errors, but the result couldn't be checked: ${(e as Error).message}. Upkeep checks again in 10 minutes.`;
+			j.tone = "warning";
+			this.record({ event: "update", item: it.id, name: it.name, text: j.result, tone: "warning", job: j.id, by: j.by });
+			return;
+		}
 		const previous = it.state.installed;
 		this.applyCheck(it, after);
 		const got = it.state.installed;
@@ -608,6 +796,10 @@ export class Engine {
 		if (it.provider !== "git" && got && compare(got, target) < 0) {
 			tone = "warning";
 			text = `Ran without errors, but it's at ${got}, not ${target}`;
+		} else if (got === previous && it.state.outdated) {
+			// Same version as before and still behind: nothing was updated, however versions compare.
+			tone = "warning";
+			text = `Ran without errors, but it's still at ${got ?? "?"}, not ${target}`;
 		}
 		if (plan.app && teamBefore) {
 			const teamAfter = await teamId(plan.app.path);
@@ -627,7 +819,8 @@ export class Engine {
 
 	private async step(j: Job, ctx: Ctx, step: Step, it: Item) {
 		if (step.label) this.log(j, step.label, "info");
-		const r = await ctx.run(step.argv, { cwd: step.cwd, env: step.env, timeoutMs: step.timeoutMs ?? 30 * MIN });
+		// Whatever happened (even a failure or a cancel), what was known before may be wrong now.
+		const r = await ctx.run(step.argv, { cwd: step.cwd, env: step.env, timeoutMs: step.timeoutMs ?? 30 * MIN, onStart: (pid) => this.started(j.id, pid) }).finally(() => provider(it.provider)?.invalidate?.());
 		if (r.cancelled) throw new Error("Cancelled");
 		if (r.timedOut) throw new Error(`Timed out: ${show(step.argv)}`);
 		if (r.code !== 0) {
@@ -650,6 +843,7 @@ export class Engine {
 		if (!to || !plan) throw new Error("Nothing to roll back to");
 		const ctx = this.ctx(j);
 		for (const w of plan.warnings) this.log(j, w, "warning");
+		this.begin(j, it, to);
 		for (const step of plan.steps) await this.step(j, ctx, step, it);
 		const from = it.state.installed;
 		this.applyCheck(it, await p.check(it, ctx));
@@ -735,9 +929,11 @@ export function summarize(r: Run, jobs: Job[], engine: Engine): { text: string; 
 	}
 	if (r.kind === "check") {
 		const fresh = jobs.filter((j) => j.found === "new-update");
+		// Offline: "all up to date · 27 failed" would claim what nobody could check.
+		if (failed.length && failed.length + cancelled.length === jobs.length) return { text: ["Nothing could be checked", ...tail].join(" · "), tone: "danger" };
 		const head = `Checked ${jobs.length - cancelled.length}`;
 		const found = fresh.length ? `${plural(fresh.length, "new update")}: ${names(fresh.map(name))}` : jobs.some((j) => j.found === "update") ? "no new updates" : "all up to date";
-		return { text: [head, found, ...tail].join(" · "), tone: failed.length === jobs.length ? "danger" : failed.length ? "warning" : fresh.length ? "info" : "success" };
+		return { text: [head, found, ...tail].join(" · "), tone: failed.length ? "warning" : fresh.length ? "info" : "success" };
 	}
 	// updates and rollbacks
 	const ok = jobs.filter((j) => j.state === "done" && (j.tone === "success" || j.tone === "info"));

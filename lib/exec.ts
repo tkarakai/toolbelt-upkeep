@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { inNvmDefault } from "./nvm";
 import { sandboxed, sandboxRun } from "./sandbox";
 
 export const home = homedir();
@@ -16,6 +17,8 @@ export type RunOptions = {
 	timeoutMs?: number;
 	signal?: AbortSignal;
 	onLine?: (line: Line) => void;
+	/** The command started, as the leader of process group `pid`. */
+	onStart?: (pid: number) => void;
 };
 export type Result = { code: number; out: string; err: string; timedOut: boolean; cancelled: boolean };
 
@@ -42,7 +45,15 @@ export async function initPath(): Promise<string> {
 	return loginPath;
 }
 
-export const pathNow = () => loginPath ?? process.env.PATH ?? "/usr/bin:/bin";
+/** Use this PATH as the login shell's (null: read it again). Returns the one before; for tests. */
+export function setLoginPath(path: string | null): string | null {
+	const before = loginPath;
+	loginPath = path;
+	return before;
+}
+
+/** The PATH commands get. Its nvm entry follows nvm's default, which a Node update moves. */
+export const pathNow = () => (loginPath ?? process.env.PATH ?? "/usr/bin:/bin").split(":").map((p) => inNvmDefault(p)).join(":");
 
 /** Full path of a command on the login PATH, or null. */
 export function which(cmd: string): string | null {
@@ -89,13 +100,37 @@ export function run(argv: string[], opts: RunOptions = {}): Promise<Result> {
 	return sandboxed() ? sandboxRun(argv, opts, spawn) : spawn(argv, opts);
 }
 
+/** Is anything a command started still running? (It leads a process group of its own.) */
+export function groupAlive(pid: number): boolean {
+	try {
+		process.kill(-pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM"; // running, as another user (sudo)
+	}
+}
+
+const GRACE_MS = 5000;
+
 async function spawn(argv: string[], opts: RunOptions = {}): Promise<Result> {
-	const proc = Bun.spawn(argv, { cwd: opts.cwd, env: (opts.env ?? baseEnv()) as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(argv, { cwd: opts.cwd, env: (opts.env ?? baseEnv()) as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+	opts.onStart?.(proc.pid);
 	let timedOut = false;
 	let cancelled = false;
+	// Stop everything the command started, not just the command: brew, npm and shells do their
+	// work in child processes, which would go on changing files after a "cancelled" update.
+	const signal = (name: "SIGTERM" | "SIGKILL") => {
+		try {
+			process.kill(-proc.pid, name);
+		} catch {
+			if (proc.exitCode === null) proc.kill(name);
+		}
+	};
+	let force: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
-		proc.kill("SIGTERM");
-		setTimeout(() => proc.exitCode === null && proc.kill("SIGKILL"), 5000);
+		if (force) return;
+		signal("SIGTERM");
+		force = setTimeout(() => signal("SIGKILL"), GRACE_MS);
 	};
 	const timer = opts.timeoutMs ? setTimeout(() => ((timedOut = true), stop()), opts.timeoutMs) : undefined;
 	const onAbort = () => ((cancelled = true), stop());
@@ -124,6 +159,10 @@ async function spawn(argv: string[], opts: RunOptions = {}): Promise<Result> {
 	const [out, err, code] = await Promise.all([read(proc.stdout as ReadableStream<Uint8Array>, "out"), read(proc.stderr as ReadableStream<Uint8Array>, "err"), proc.exited]);
 	clearTimeout(timer);
 	opts.signal?.removeEventListener("abort", onAbort);
+	// Stopped means stopped: nothing else may start while a part of it still runs. (Bounded, for
+	// a part that runs as another user and can't be signalled.)
+	if (force) for (const end = Date.now() + 10 * 60_000; groupAlive(proc.pid) && Date.now() < end; ) await Bun.sleep(50);
+	clearTimeout(force);
 	return { code: code ?? -1, out, err, timedOut, cancelled };
 }
 

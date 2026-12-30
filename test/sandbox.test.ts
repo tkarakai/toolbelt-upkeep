@@ -51,7 +51,7 @@ const item = (id: string, over: Partial<Item> = {}): Item => {
 };
 
 test("sandbox mode uses only fake providers; normal mode the real ones", () => {
-	expect(providers().map((p) => p.id)).toEqual(["brew", "sparkle", "node", "bun", "npm", "custom"]);
+	expect(providers().map((p) => p.id)).toEqual(["brew", "sparkle", "node", "bun", "uv", "npm", "custom"]);
 	expect(providers()).not.toBe(PROVIDERS);
 	process.env.TOOLBELT_SANDBOX = "0";
 	try {
@@ -74,7 +74,7 @@ test("fake providers discover, check, plan, update and roll back only the fake c
 	fresh();
 	const brew = provider("brew")!;
 	const found = await brew.discover(null as never);
-	expect(found.map((c) => c.id)).toEqual(["brew:jq", "brew:ripgrep", "brew:wget", "brew:cask:sketchpad"]);
+	expect(found.map((c) => c.id)).toEqual(["brew:jq", "brew:ripgrep", "brew:wget", "brew:uv", "brew:cask:sketchpad"]);
 	const jq = item("brew:jq", { data: { type: "formula", name: "jq" } });
 	expect(await brew.check(jq, null as never)).toEqual({ installed: "1.7.0", latest: "1.7.1", outdated: true });
 	expect((await brew.notes!(jq, "1.6", "1.7.1", null as never)).map((n) => n.version)).toEqual(["1.7.1", "1.7.0"]);
@@ -171,4 +171,42 @@ test.skipIf(!canConfine())("a reviewed custom recipe checks and updates in the s
 	await host.event("screen:monitored", "update-own", { rowId: it!.id });
 	await until(() => engine.active().length === 0 && it!.state.installed === "1.1.0");
 	expect(readFileSync(join(scratchDir(), "v"), "utf8").trim()).toBe("1.1.0");
+});
+
+test("a tool installed twice: the row says which copy runs, and only the person can remove the spare one", async () => {
+	const dir = fresh();
+	const { definition, engine } = createUpkeep(dir);
+	const host = fakeHost(definition);
+	cleanup.push(() => (engine.stop(), host.close()));
+	await host.hello();
+	await host.event("screen:discover", "scan", {});
+	await until(() => !!engine.discovered && !engine.active().length);
+	const spare = "uv:~/.local/bin/uv";
+	await host.event("screen:discover", "monitor-many", { rowIds: [spare, "brew:uv"] });
+	await until(() => !engine.active().length && engine.items.every((i) => !!i.state.checkedAt));
+	const shown = async (screen: string) => (await host.open(screen), JSON.stringify(host.tree(screen)));
+	const updates = () => shown("screen:monitored");
+	expect(await updates()).toContain("2 copies: this one runs");
+	expect(await updates()).toContain("2 copies: another runs");
+	expect(await updates()).toContain("Remove this copy: Homebrew's 0.13.17 takes over. Nothing can update this one");
+	await host.event("screen:discover", "copies", {});
+	expect(await shown("screen:discover")).toContain("An older copy runs");
+	await host.event("screen:discover", "dialog-done", {});
+
+	// Nothing starts without its dialog, or for an agent, whatever dialog the person has open.
+	await host.event("screen:monitored", "remove-copy-now", {});
+	expect(engine.active()).toEqual([]);
+	await host.event("screen:monitored", "remove-copy", { rowId: spare });
+	expect(await updates()).toContain("To the Trash");
+	for (const name of ["remove-copy", "remove-copy-now"]) await host.event("screen:monitored", name, { rowId: spare }, { origin: "agent", instance: "agent:s1:monitored" }).catch(() => {});
+	expect(engine.active()).toEqual([]);
+	expect(engine.item(spare)).toBeDefined();
+
+	await host.event("screen:monitored", "remove-copy-now", {});
+	await until(() => !engine.active().length);
+	expect(engine.items.map((i) => i.id)).toEqual(["brew:uv"]);
+	expect(engine.audit.at(-1)).toMatchObject({ event: "removed", by: "you", tone: "success", text: "Moved ~/.local/bin/uv to the Trash. uv is now Homebrew's 0.13.17" });
+	expect(engine.copies).toEqual([]);
+	expect(fakeSoftware("brew", "uv")?.installed).toBe("0.13.17");
+	expect(await updates()).not.toContain("copies:");
 });

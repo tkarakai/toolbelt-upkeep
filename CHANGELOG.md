@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+## 0.9.3 — 2026-12-30
+- Tools installed more than once are found by looking at every command your terminal can run, not
+  only by name: a Codex from npm and a standalone one, Rust from Homebrew and rustup, two Pythons.
+  Rows say how many copies there are and which one runs; **Installed twice** in Discover lists
+  them all, with apps that are in two places.
+- "also: Homebrew" on a second copy of uv read as if Homebrew could update it. The row now says
+  that it's a separate copy, and which copy can take over.
+- **Remove this copy…** moves a separate copy of uv in `~/.local/bin` to the Trash when Homebrew's
+  is at least as new. It shows the files first and checks that the other copy works. It never runs
+  on its own or for an agent.
+- uv tools keep updating when the uv they were found with is gone and another one is installed.
+
+## 0.9.2 — 2026-12-30
+- Homebrew updates are no longer reported as "Ran without errors, but it's at …" (and offered
+  again) when they worked: the result was compared with versions remembered from before the
+  update. Upkeep now reads what's installed after every update command.
+- An update that changes nothing is never reported as "Updated 3.8 → 3.8". If only the check
+  afterwards fails (offline, a rate limit), the update says so instead of counting as failed.
+- Global npm packages update in the Node version nvm uses by default now. They could go to an
+  older one after a Node update. Node and npm updates also take turns.
+- Updating Node through nvm keeps your npm and Corepack when they're newer than the ones the new
+  Node comes with, instead of going back to those.
+- A standalone uv that can't update itself (uv's own installer didn't put it there) says so, and
+  how to fix it, instead of offering an update that always fails.
+- Versions with a letter, such as tmux 3.8a, count as later releases, not pre-releases.
+- When every check of a run fails (offline), its summary says "Nothing could be checked" instead
+  of "all up to date".
+- Commands of an update you start get Upkeep's password dialog when they need one, as intended:
+  it was left out of their environment.
+- A damaged list of watched items, or damaged settings, is no longer replaced by an empty one:
+  Upkeep keeps a copy, restores from it, sets the damaged file aside and says so.
+- Cancelling an update (or its time limit) stops everything it started, not just the first
+  command, and nothing else starts until it has stopped. Upkeep then looks at what's installed.
+- If Upkeep is quit or crashes during an update, it finds out at the next start how the update
+  ended, waiting for it when it's still running, and says so in Activity. It doesn't run it again.
+
 ## 0.9.1 — 2026-12-23
 - Upkeep's Settings page moves out of its tabs into ToolBelt's Settings → Plugin settings, opened by the cog in Upkeep's header, with ToolBelt 0.46.0 or newer. Older ToolBelt versions keep it as a tab.
 

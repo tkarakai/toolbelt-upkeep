@@ -1,10 +1,11 @@
 // Runtimes and tools that update themselves or through their own manager: Node (nvm), Bun,
 // Deno, uv, Rust (rustup), Go and Claude Code. Each is found at its own install location, so a
 // Homebrew copy of the same tool shows up separately (under Homebrew).
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { home, tilde } from "../lib/exec";
 import { endOfLife, githubNotes, latestRelease } from "../lib/notes";
+import { nvmDefault, nvmDir, nvmVersions } from "../lib/nvm";
 import { clean, compare, isPrerelease } from "../lib/version";
 import type { Candidate, Check, Plan, Provider } from "../lib/types";
 import { useGh } from "./shared";
@@ -12,7 +13,7 @@ import { useGh } from "./shared";
 const first = (paths: string[]) => paths.find((p) => existsSync(p));
 
 /** A tool that updates itself and publishes GitHub releases. */
-function selfUpdating(o: { id: string; name: string; paths: string[]; versionArgs: string[]; repo: string; tagPrefix?: string; update: string[]; eol?: string; note?: string }): Provider {
+function selfUpdating(o: { id: string; name: string; paths: string[]; versionArgs: string[]; repo: string; tagPrefix?: string; update: string[]; eol?: string; note?: string; refusal?: { probe: string[]; refuses: (text: string) => boolean; reason: string }; removal?: Provider["removal"] }): Provider {
 	const bin = () => first(o.paths);
 	const candidate = (path: string, installed?: string): Candidate => ({
 		id: `${o.id}:${path}`,
@@ -29,6 +30,7 @@ function selfUpdating(o: { id: string; name: string; paths: string[]; versionArg
 	return {
 		id: o.id,
 		label: o.name,
+		removal: o.removal,
 		available: async () => !!bin(),
 		async discover(ctx) {
 			const b = bin()!;
@@ -38,7 +40,12 @@ function selfUpdating(o: { id: string; name: string; paths: string[]; versionArg
 			if (!existsSync(item.data.bin)) return { blocked: "Not installed there any more" };
 			const installed = clean(await ctx.output([item.data.bin, ...o.versionArgs], { timeoutMs: 15_000 }));
 			const latest = (await latestRelease(o.repo, ctx, useGh(), o.tagPrefix)).version;
-			return { installed, latest, eol: o.eol ? await endOfLife(o.eol, installed, ctx) : undefined, homepage: `https://github.com/${o.repo}/releases` };
+			let blocked: string | undefined;
+			if (o.refusal && compare(latest, installed) > 0) {
+				const r = await ctx.run([item.data.bin, ...o.refusal.probe], { timeoutMs: 30_000 });
+				if (r.code !== 0 && o.refusal.refuses(r.err + r.out)) blocked = o.refusal.reason;
+			}
+			return { installed, latest, blocked, eol: o.eol ? await endOfLife(o.eol, installed, ctx) : undefined, homepage: `https://github.com/${o.repo}/releases` };
 		},
 		notes: (item, from, to, ctx) => githubNotes(item.data.repo, from, to, ctx, { useGh: useGh(), tagPrefix: o.tagPrefix }),
 		plan: async (item): Promise<Plan> => ({ steps: [{ argv: [item.data.bin, ...o.update], timeoutMs: 15 * 60_000 }], warnings: [] }),
@@ -48,7 +55,21 @@ function selfUpdating(o: { id: string; name: string; paths: string[]; versionArg
 
 export const bunProvider = selfUpdating({ id: "bun", name: "Bun", paths: [join(home, ".bun/bin/bun")], versionArgs: ["--version"], repo: "oven-sh/bun", tagPrefix: "bun-v", update: ["upgrade"], note: "standalone install" });
 export const denoProvider = selfUpdating({ id: "deno", name: "Deno", paths: [join(home, ".deno/bin/deno")], versionArgs: ["--version"], repo: "denoland/deno", update: ["upgrade"], note: "standalone install" });
-export const uvProvider = selfUpdating({ id: "uv", name: "uv", paths: [join(home, ".local/bin/uv"), join(home, ".cargo/bin/uv")], versionArgs: ["self", "version"], repo: "astral-sh/uv", update: ["self", "update"], note: "standalone install" });
+/** What uv says when its own installer didn't put it there: `uv self update` then never works. */
+export const uvCantSelfUpdate = (text: string) => /self-update is only available for uv binaries installed via/i.test(text);
+const TRASH = "/usr/bin/trash"; // macOS 15 and newer
+/** This copy's files, when it's just those: put in ~/.local/bin by hand or an installer, not links
+ * into a package manager's folder. uv's Pythons, tools and cache live elsewhere and are shared. */
+export function uvFiles(bin: string, folder = join(home, ".local/bin")): string[] {
+	if (dirname(bin) !== folder) return [];
+	const files = ["uv", "uvx"].map((n) => join(folder, n)).filter((f) => existsSync(f));
+	return files.includes(bin) && files.every((f) => lstatSync(f).isFile()) ? files : [];
+}
+const uvRemoval: Provider["removal"] = (item) => {
+	const files = existsSync(TRASH) ? uvFiles(item.data.bin) : [];
+	return files.length ? { files, step: { argv: [TRASH, ...files], label: `Move ${files.map(tilde).join(" and ")} to the Trash`, timeoutMs: 60_000 } } : null;
+};
+export const uvProvider = selfUpdating({ id: "uv", removal: uvRemoval, name: "uv", paths: [join(home, ".local/bin/uv"), join(home, ".cargo/bin/uv")], versionArgs: ["self", "version"], repo: "astral-sh/uv", update: ["self", "update"], note: "standalone install", refusal: { probe: ["self", "update", "--dry-run"], refuses: uvCantSelfUpdate, reason: "Can't update itself: uv's own installer didn't put this copy there. Reinstall it with that installer, or remove it if you use another uv" } });
 
 // ── Claude Code: npm registry for versions, its changelog for notes ──────
 export const claudeProvider: Provider = {
@@ -71,21 +92,6 @@ export const claudeProvider: Provider = {
 
 // ── Node through nvm ─────────────────────────────────────────────────────
 type NodeRelease = { version: string; date: string; lts: string | false };
-const nvmDir = () => process.env.NVM_DIR ?? join(home, ".nvm");
-const nvmVersions = () => {
-	try {
-		return readdirSync(join(nvmDir(), "versions/node")).filter((v) => v.startsWith("v")).sort(compare);
-	} catch {
-		return [];
-	}
-};
-/** The version nvm's `default` alias points at ("24" → the newest installed v24.x). */
-export function nvmDefault(alias: string, installed: string[]): string | undefined {
-	const a = alias.trim().replace(/^v/, "");
-	if (!a || a === "node" || a === "stable") return installed.at(-1);
-	return installed.filter((v) => v.replace(/^v/, "") === a || v.replace(/^v/, "").startsWith(a + ".")).at(-1);
-}
-
 /** The newest release on a channel: same major, newest LTS, or newest of all. */
 export function nodeTarget(releases: NodeRelease[], installed: string, channel: string): string | undefined {
 	const major = clean(installed).split(".")[0];
@@ -94,10 +100,20 @@ export function nodeTarget(releases: NodeRelease[], installed: string, channel: 
 }
 
 const NVM_SCRIPT = 'source "$NVM_DIR/nvm.sh" && nvm install "$1" --reinstall-packages-from="$2" && nvm alias default "$1"';
+// nvm copies global packages to the new Node except npm and Corepack, which would silently go
+// back to the bundled versions: keep yours when they're newer. Never fails the Node update.
+export const NVM_KEEP_SCRIPT = [
+	'source "$NVM_DIR/nvm.sh" && nvm use "$1" >/dev/null || exit 0',
+	`version() { node -p "require(process.argv[1]).version" "$NVM_DIR/versions/node/$1/lib/node_modules/$2/package.json" 2>/dev/null; }`,
+	'for p in npm corepack; do old=$(version "$2" "$p"); new=$(version "$1" "$p")',
+	'if [ -n "$old" ] && [ "$old" != "$new" ] && [ "$(printf "%s\\n" "$old" "$new" | sort -V | tail -n 1)" = "$old" ]',
+	'then echo "Keeping $p $old"; npm install -g "$p@$old" || echo "Could not keep $p $old"; fi; done',
+].join("; ");
 
 export const nodeProvider: Provider = {
 	id: "nvm",
 	label: "Node.js (nvm)",
+	lock: "node",
 	available: async () => existsSync(join(nvmDir(), "nvm.sh")),
 	async discover() {
 		const installed = nvmVersions();
@@ -133,7 +149,10 @@ export const nodeProvider: Provider = {
 	async plan(item, target): Promise<Plan> {
 		const from = `v${item.state.installed}`;
 		return {
-			steps: [{ argv: ["/bin/bash", "-c", NVM_SCRIPT, "nvm-update", `v${target}`, from], env: { NVM_DIR: nvmDir() }, label: `nvm install v${target} --reinstall-packages-from=${from} && nvm alias default v${target}`, timeoutMs: 20 * 60_000 }],
+			steps: [
+				{ argv: ["/bin/bash", "-c", NVM_SCRIPT, "nvm-update", `v${target}`, from], env: { NVM_DIR: nvmDir() }, label: `nvm install v${target} --reinstall-packages-from=${from} && nvm alias default v${target}`, timeoutMs: 20 * 60_000 },
+				{ argv: ["/bin/bash", "-c", NVM_KEEP_SCRIPT, "nvm-keep", `v${target}`, from], env: { NVM_DIR: nvmDir() }, label: `Keep npm and Corepack from ${from} if they're newer`, timeoutMs: 10 * 60_000 },
+			],
 			warnings: [`${from} stays installed; Upkeep can switch the default back.`],
 		};
 	},

@@ -1,7 +1,9 @@
 // Globally installed packages: npm, uv tools, pipx, cargo. Versions from each registry; notes
 // from the package's GitHub repository.
+import { existsSync } from "node:fs";
 import { tilde, which } from "../lib/exec";
 import { githubNotes, githubRepo } from "../lib/notes";
+import { inNvmDefault } from "../lib/nvm";
 import { clean } from "../lib/version";
 import type { Candidate, Ctx, Item, Note, Plan, Provider } from "../lib/types";
 import { useGh } from "./shared";
@@ -10,6 +12,12 @@ const notesFrom = (item: Item, from: string, to: string, ctx: Ctx): Promise<Note
 
 // ── npm ──────────────────────────────────────────────────────────────────
 const npm = () => which("npm");
+/**
+ * The npm to run for the one saved with an item. Under nvm every Node has its own npm and global
+ * packages, so that's the default Node's now, not the one from when the item was added.
+ */
+const npmNow = (saved: string) => inNvmDefault(saved);
+const npmLocation = (npm: string) => `npm -g · ${tilde(npm)}`;
 const npmUrl = (name: string) => `https://registry.npmjs.org/${name.replace("/", "%2F")}`;
 
 /** `npm ls -g --json --depth=0` → name, version. */
@@ -19,17 +27,23 @@ export const npmProvider: Provider = {
 	id: "npm",
 	label: "npm (global)",
 	serial: true,
+	lock: "node",
 	available: async () => !!npm(),
 	async discover(ctx) {
-		const n = npm()!;
+		const n = npmNow(npm()!);
 		// npm exits 1 when it finds problems but still prints the tree
 		const r = await ctx.run([n, "ls", "-g", "--json", "--depth=0"], { timeoutMs: 60_000 });
 		return parseNpmLs(r.out || "{}").map(
-			(p): Candidate => ({ id: `npm:${p.name}`, provider: "npm", ref: p.name, name: p.name, kind: "package", identity: `npm:${p.name}`, installed: p.version, location: `npm -g · ${tilde(n)}`, data: { name: p.name, npm: n } }),
+			(p): Candidate => ({ id: `npm:${p.name}`, provider: "npm", ref: p.name, name: p.name, kind: "package", identity: `npm:${p.name}`, installed: p.version, location: npmLocation(n), data: { name: p.name, npm: n } }),
 		);
 	},
 	async check(item, ctx) {
-		const r = await ctx.run([item.data.npm, "ls", "-g", "--json", "--depth=0", item.data.name], { timeoutMs: 60_000 });
+		const n = npmNow(item.data.npm);
+		if (n !== item.data.npm) {
+			item.data.npm = n;
+			item.location = npmLocation(n);
+		}
+		const r = await ctx.run([n, "ls", "-g", "--json", "--depth=0", item.data.name], { timeoutMs: 60_000 });
 		const installed = parseNpmLs(r.out || "{}").find((p) => p.name === item.data.name)?.version;
 		if (!installed) return { blocked: "Not installed globally any more (or under a different Node)" };
 		const meta = await ctx.json<{ version: string; repository?: { url?: string } | string; homepage?: string }>(`${npmUrl(item.data.name)}/latest`);
@@ -38,7 +52,7 @@ export const npmProvider: Provider = {
 		return { installed, latest: meta.version, homepage: meta.homepage };
 	},
 	notes: notesFrom,
-	plan: async (item, target): Promise<Plan> => ({ steps: [{ argv: [item.data.npm, "install", "-g", `${item.data.name}@${target}`], timeoutMs: 15 * 60_000 }], warnings: item.data.npm.includes(".nvm") ? ["Installs into the Node version nvm uses by default."] : [] }),
+	plan: async (item, target): Promise<Plan> => ({ steps: [{ argv: [npmNow(item.data.npm), "install", "-g", `${item.data.name}@${target}`], timeoutMs: 15 * 60_000 }], warnings: item.data.npm.includes(".nvm") ? ["Installs into the Node version nvm uses by default."] : [] }),
 	recipe: (item) => ({ check: `npm ls -g ${item.data.name}; registry.npmjs.org`, update: `npm install -g ${item.data.name}@<version>` }),
 };
 
@@ -56,6 +70,8 @@ export const parseUvTools = (out: string) => out.split("\n").flatMap((l) => {
 });
 
 const uv = () => which("uv");
+/** The uv an item was found with, or the one there is now if that copy is gone (they share tools). */
+const uvOf = (item: Item) => (existsSync(item.data.uv) ? item.data.uv : (uv() ?? item.data.uv));
 export const uvToolProvider: Provider = {
 	id: "uv-tool",
 	label: "uv tools",
@@ -66,14 +82,14 @@ export const uvToolProvider: Provider = {
 		return parseUvTools((await ctx.run([u, "tool", "list"], { timeoutMs: 30_000 })).out).map((t): Candidate => ({ id: `uv-tool:${t.name}`, provider: "uv-tool", ref: t.name, name: t.name, kind: "package", identity: `py:${t.name}`, installed: t.version, location: "uv tool", data: { name: t.name, uv: u } }));
 	},
 	async check(item, ctx) {
-		const installed = parseUvTools((await ctx.run([item.data.uv, "tool", "list"], { timeoutMs: 30_000 })).out).find((t) => t.name === item.data.name)?.version;
+		const installed = parseUvTools((await ctx.run([uvOf(item), "tool", "list"], { timeoutMs: 30_000 })).out).find((t) => t.name === item.data.name)?.version;
 		if (!installed) return { blocked: "Not installed as a uv tool any more" };
 		const p = await pypi(item.data.name, ctx);
 		if (p.repo) item.data.repo = p.repo;
 		return { installed, latest: p.version };
 	},
 	notes: notesFrom,
-	plan: async (item) => ({ steps: [{ argv: [item.data.uv, "tool", "upgrade", item.data.name], timeoutMs: 15 * 60_000 }], warnings: [] }),
+	plan: async (item) => ({ steps: [{ argv: [uvOf(item), "tool", "upgrade", item.data.name], timeoutMs: 15 * 60_000 }], warnings: [] }),
 	recipe: (item) => ({ check: "uv tool list; pypi.org", update: `uv tool upgrade ${item.data.name}` }),
 };
 

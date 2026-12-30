@@ -1,9 +1,12 @@
 // Upkeep's files in its data folder: items, settings, the last scan's results in `cache/` (JSON,
 // written atomically), the audit log (JSON lines, append-only, rotated) and one log file per job.
+// Items and settings also have a copy (`.bak`), used when the file can't be read; what couldn't
+// be read is kept as `<file>.damaged-<time>`, never overwritten.
 // `prune` keeps the audit log and job logs within `RETENTION`.
 // ToolBelt's snapshots leave `cache/` out (`HISTORY` in plugin.ts): a scan rebuilds it.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AppCopies } from "./copies";
 import type { Candidate, Item } from "./types";
 
 /** What changed since the previous scan. Unknown to older versions, which ignore it. */
@@ -19,7 +22,8 @@ export type ScanDiff = {
 	/** Watched items this scan didn't find (their provider ran without errors). */
 	missing: string[];
 };
-export type Discovered = { at: number; candidates: Candidate[]; errors: Record<string, string>; diff?: ScanDiff };
+/** `apps`: apps found in more than one place (older scans don't say). */
+export type Discovered = { apps?: AppCopies[]; at: number; candidates: Candidate[]; errors: Record<string, string>; diff?: ScanDiff };
 
 export type Settings = {
 	intervalHours: number;
@@ -80,12 +84,25 @@ export const routine = (e: AuditEntry, repeat = false) =>
 /** Whether retention keeps an entry at `now`. */
 export const retained = (e: AuditEntry, now: number, repeat = false) => typeof e.at === "number" && now - e.at < (routine(e, repeat) ? RETENTION.routineDays : RETENTION.days) * DAY;
 
+/** An update or rollback whose commands have started: on disk before they do, gone when it ends. */
+export type Running = { job: string; type: "update" | "rollback"; item: string; from?: string; target: string; at: number; pid?: number };
+/** A file that couldn't be read at start. `restored`: its copy could. */
+export type Damage = { file: string; restored: boolean };
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isItems = (v: unknown): v is Item[] => Array.isArray(v) && v.every((i) => isObject(i) && typeof i.id === "string" && typeof i.provider === "string" && isObject(i.data) && isObject(i.state));
+
 export type Pruned = { entries: number; logs: number; rotated: number };
 /** The last scan's results: rebuilt by a scan, so snapshots leave the folder out. */
 const DISCOVERED = "cache/discovered.json";
+/** In `cache/` too: a restored snapshot must not claim an update is running. */
+const RUNNING = "cache/running.json";
 
 export class Store {
 	readonly logs: string;
+	/** Files that couldn't be read. Nothing is written for them until the next save. */
+	readonly damage: Damage[] = [];
+	private readonly unreadable = new Set<string>();
 	constructor(readonly dir: string) {
 		this.logs = join(dir, "logs");
 		mkdirSync(this.logs, { recursive: true });
@@ -99,18 +116,70 @@ export class Store {
 		}
 	}
 
-	/** Write to a temporary file, then rename: a crash never leaves half a file. */
+	/** Read a file that can't be rebuilt: the file, else its copy, else `fallback`. */
+	private load<T>(name: string, fallback: T, valid: (v: unknown) => v is T): T {
+		const attempt = (file: string): { value?: T; missing?: boolean } => {
+			let text: string;
+			try {
+				text = readFileSync(join(this.dir, file), "utf8");
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code === "ENOENT") return { missing: true };
+				this.unreadable.add(file);
+				return {};
+			}
+			try {
+				const value: unknown = JSON.parse(text);
+				if (valid(value)) return { value };
+			} catch {}
+			this.unreadable.add(file);
+			return {};
+		};
+		const main = attempt(name);
+		if (main.value !== undefined) return main.value;
+		const copy = attempt(`${name}.bak`);
+		if (main.missing && copy.missing) return fallback;
+		if (!this.damage.some((d) => d.file === name)) this.damage.push({ file: name, restored: copy.value !== undefined });
+		return copy.value ?? fallback;
+	}
+
+	/** Save a file that can't be rebuilt, with its copy. What couldn't be read is set aside first. */
+	private keep(name: string, value: unknown) {
+		for (const file of [name, `${name}.bak`]) {
+			if (this.unreadable.has(file)) {
+				renameSync(join(this.dir, file), join(this.dir, `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`));
+				this.unreadable.delete(file);
+			}
+			this.write(file, value);
+		}
+	}
+
+	/** Write to a temporary file, then rename: a crash or power cut never leaves half a file. */
 	private write(name: string, value: unknown) {
 		const file = join(this.dir, name);
 		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, JSON.stringify(value, null, "\t") + "\n", { mode: 0o600 });
+		const fd = openSync(tmp, "w", 0o600);
+		try {
+			writeFileSync(fd, JSON.stringify(value, null, "\t") + "\n");
+			fsyncSync(fd); // the data before the name, or a power cut can leave an empty file
+		} finally {
+			closeSync(fd);
+		}
 		renameSync(tmp, file);
 	}
 
-	items = () => this.read<Item[]>("items.json", []);
-	saveItems = (items: Item[]) => this.write("items.json", items);
-	settings = (): Settings => ({ ...DEFAULT_SETTINGS, ...this.read<Partial<Settings>>("settings.json", {}) });
-	saveSettings = (s: Settings) => this.write("settings.json", s);
+	items = () => this.load<Item[]>("items.json", [], isItems);
+	saveItems = (items: Item[]) => this.keep("items.json", items);
+	settings = (): Settings => ({ ...DEFAULT_SETTINGS, ...this.load<Partial<Settings>>("settings.json", {}, isObject) });
+	saveSettings = (s: Settings) => this.keep("settings.json", s);
+	/** Updates and rollbacks under way; at start, the ones a crash or quit interrupted. */
+	running = () => {
+		const v = this.read<Running[]>(RUNNING, []);
+		return Array.isArray(v) ? v.filter((r) => isObject(r) && typeof r.item === "string" && typeof r.job === "string") : [];
+	};
+	saveRunning = (list: Running[]) => {
+		mkdirSync(join(this.dir, "cache"), { recursive: true });
+		this.write(RUNNING, list);
+	};
 	/** The last scan. Earlier versions kept it at the top of the data folder: read there until the next scan. */
 	discovered = () => this.read<Discovered | null>(DISCOVERED, null) ?? this.read<Discovered | null>("discovered.json", null);
 	saveDiscovered = (d: Discovered) => {

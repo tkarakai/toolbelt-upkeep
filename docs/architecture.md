@@ -36,8 +36,8 @@ before an agent's change as the effect requires. Updates, rollbacks, cancellatio
 checks, scans, watching, skips, pins, settings and recipe saves are `write`; dialogs and
 navigation are `view`; a `view` whose label says update (Review & update…, Review them first…)
 says in its `describe` that it only opens a dialog, and `update-many` that it leaves out rows
-that need their own Update. **Run in Terminal** and the recipe review (`review-recipe`,
-`recipe-approve`) are `agent: false`. Automatic updates are switched on by the confirmed
+that need their own Update. **Run in Terminal**, the recipe review (`review-recipe`,
+`recipe-approve`) and removing a copy (`remove-copy`, `remove-copy-now`) are `agent: false`. Automatic updates are switched on by the confirmed
 `auto-updates-on` action, not a form field, so an agent's request always asks. The row's
 `update*` id names its confirmation (`updateActionFor`); the handler refuses any id other than
 the one `offeredUpdate` gives the row now. Handlers return started run and job ids in the
@@ -108,6 +108,8 @@ JavaScript dependencies and uses host-provided runtime paths, not sibling checko
 | `lib/store.ts` | Managed JSON files, audit rotation, retention and per-job logs |
 | `lib/types.ts` | Items, providers, plans, steps and execution context |
 | `lib/exec.ts` | PATH discovery, direct command execution, streaming, timeouts and cancellation |
+| `lib/copies.ts` | Tools installed more than once: every copy on the PATH, who manages it and which one runs |
+| `lib/nvm.ts` | nvm's folder and current default Node, resolved at use |
 | `lib/version.ts`, `lib/notes.ts` | Version/channel policy and release-note parsing |
 | `providers/` | Discovery, checks, plans, notes, recipes and provider-specific rollback; `sandbox.ts`: sandbox mode's fakes |
 | `lib/sandbox.ts` | Sandbox mode: the fake catalog, the pretend command, recipe confinement, refused commands and no network |
@@ -133,8 +135,8 @@ custom shell recipes require a matching fingerprint of the commands the user rev
 The engine runs at most three jobs concurrently. Item/provider groups serialize conflicting
 work. Jobs expose live logs and explicit cancellation. Checks use stored deadlines, interval
 jitter and failure backoff. Active startup schedules a first tick after three seconds and
-subsequent ticks every 30 seconds; the default item interval is six hours. Jobs are in memory;
-settings, items, discovered results (with the last scan comparison), audit and logs persist.
+subsequent ticks every 30 seconds; the default item interval is six hours. Jobs are in memory, except
+that an update or rollback under way is noted on disk (Recovery, below); settings, items, discovered results (with the last scan comparison), audit and logs persist.
 Audit entries may carry an optional `run` id, and runs of several jobs add a `run` entry; both
 are additive to schema 1, and older `started` entries are hidden in Activity.
 
@@ -153,12 +155,42 @@ refers to them (logs no entry refers to, such as a running job's, after two days
 writes); rotated `audit-*.jsonl` files go after 90 days, keeping at most two. Pruning is
 idempotent, so an interrupted run is finished by the next.
 
+Tools installed more than once (`lib/copies.ts`) are found from the login PATH by reading folders
+and links only, at start and after every run: a command in several folders that is not one file.
+macOS's own folders are left out, and so are scripts that only start another copy. The file's
+place says who manages it (Cellar, nvm, `node_modules`, rustup…); the first on the PATH runs. A
+provider may say how to take a copy away (`removal`, only uv in `~/.local/bin`): the engine offers
+it when a managed copy at least as new has all its commands. The `remove` job is the person's
+only. It runs the copy that stays before moving the files to the Trash (`/usr/bin/trash`, macOS
+15), then stops watching. Scans keep apps sharing a bundle id in `cache/discovered.json` (`apps`).
 Items sharing an identity are linked across providers and rechecked after updates. Bulk
 eligibility is shared by the UI and event handler. Sparkle compares bundle versions while
 showing marketing version plus build number, so a build-only update retains its release notes.
 An update plan is shown before execution, and the installed version is checked afterwards.
+A provider that caches what's installed implements `invalidate()`; the engine calls it after every
+update or rollback command, whatever its outcome, so that check never reads a remembered version.
+An unchanged version that is still behind is a warning even when versions don't compare, and a
+check that fails after successful commands is reported as unverified, not as a failed update.
+nvm's default moves with each Node update, so `lib/nvm.ts` resolves it at use: `pathNow()` and
+the npm provider follow it, and `nvm` and `npm` share a `lock` so their jobs never overlap.
 Provider rollback is an explicit provider operation; it is not a promise to undo all external
 changes or interrupted commands.
+
+## Recovery
+
+- **Files.** `items.json` and `settings.json` are written with a copy (`.bak`), each synced and
+  renamed into place. A file that is missing, doesn't parse or isn't the right shape is replaced
+  by its copy at start; without a usable copy Upkeep starts empty. Either way the unreadable file
+  is renamed to `<file>.damaged-<time>` before anything is written, Activity records it and
+  Updates shows a card until the next start.
+- **Stopping commands.** Each command leads its own process group (`detached`). Cancel and time
+  limits signal the group (SIGTERM, then SIGKILL after 5 seconds), and the job ends, releasing its
+  lock, only when the group is gone. An update stopped or failed partway is followed by a check.
+- **Interrupted updates.** `cache/running.json` (outside snapshots) names each update or rollback
+  before its first command starts, with its process group; if it can't be written, the command
+  doesn't run. It's cleared when the job ends. What's left at an active start is checked, never run
+  again: the check holds the provider's lock and waits for a command that outlived Upkeep.
+  These checks (`Job.recheck`) never start an automatic update. A probe does none of this.
 
 ## Lines
 

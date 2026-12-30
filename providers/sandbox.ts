@@ -2,6 +2,7 @@
 // screens, safety rules and Sparkle hand-off behave as they do for real, but they discover,
 // check and update only the fake catalog. Custom recipes stay, confined to the scratch folder.
 import { compare } from "../lib/version";
+import { tilde } from "../lib/exec";
 import { fakeCandidate, fakeSoftware, SANDBOX_TOOL, world, type FakeSoftware } from "../lib/sandbox";
 import type { Check, Item, Note, Plan, Provider } from "../lib/types";
 import { customProvider } from "./custom";
@@ -11,6 +12,7 @@ const UPDATE_COMMAND: Record<string, (s: FakeSoftware) => string> = {
 	sparkle: (s) => `open ${s.ref}`,
 	node: () => "nvm install --reinstall-packages-from=current",
 	bun: () => "bun upgrade",
+	uv: () => "uv self update",
 	npm: (s) => `npm install -g ${s.ref}@latest`,
 };
 
@@ -36,7 +38,7 @@ function fakeProvider(id: string, label: string, serial = false): Provider {
 			const s = fakeSoftware(id, item.ref);
 			if (!s) return { blocked: "Not in the sandbox's fake catalog" };
 			const latest = s.versions.at(-1)!;
-			return { installed: s.installed, latest, outdated: compare(latest, s.installed) > 0 };
+			return { installed: s.installed, latest, outdated: compare(latest, s.installed) > 0, ...(s.blocked && { blocked: s.blocked }) };
 		},
 		async notes(item, from, to): Promise<Note[]> {
 			const s = software(item);
@@ -50,6 +52,10 @@ function fakeProvider(id: string, label: string, serial = false): Provider {
 			if (s.handoff)
 				return { steps: [{ argv: [SANDBOX_TOOL, "open", id, s.ref], label: `Sandbox: pretend ${UPDATE_COMMAND[id]!(s)}` }], handoff: `Opens ${s.name}'s own updater (pretend). It installs the update itself`, warnings: [] };
 			return { steps: [install(s, target, UPDATE_COMMAND[id]!(s))], warnings: [] };
+		},
+		removal(item) {
+			const s = fakeSoftware(id, item.ref);
+			return s?.path && s.blocked ? { files: [s.path], step: { argv: [SANDBOX_TOOL, "trash", id, s.ref], label: `Sandbox: pretend to move ${tilde(s.path)} to the Trash`, timeoutMs: 60_000 } } : null;
 		},
 		rollback(item, to) {
 			const s = fakeSoftware(id, item.ref);
@@ -69,6 +75,7 @@ export const SANDBOX_PROVIDERS: Provider[] = [
 	fakeProvider("sparkle", "Sparkle apps"),
 	fakeProvider("node", "Node.js (nvm)"),
 	fakeProvider("bun", "Bun"),
+	fakeProvider("uv", "uv"),
 	fakeProvider("npm", "npm (global)"),
 	customProvider,
 ];
