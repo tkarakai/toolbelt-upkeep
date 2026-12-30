@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.9.2 — 2026-12-30
 - Homebrew updates are no longer reported as "Ran without errors, but it's at …" (and offered
   again) when they worked: the result was compared with versions remembered from before the
   update. Upkeep now reads what's installed after every update command.
