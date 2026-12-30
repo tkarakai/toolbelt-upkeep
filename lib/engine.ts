@@ -2,14 +2,16 @@
 // their safety rules. The UI (ui.ts) only reads its state and calls its methods.
 import { chmodSync, writeFileSync } from "node:fs";
 import { uptime } from "node:os";
-import { join } from "node:path";
-import { askedForPassword, baseEnv, groupAlive, output, run, show } from "./exec";
+import { basename, dirname, join } from "node:path";
+import { askedForPassword, baseEnv, groupAlive, output, run, show, tilde } from "./exec";
 import { Store, type AuditEntry, type Discovered, type Running, type ScanDiff, type Settings, type Tone } from "./store";
+import { appCopies, askVersion, copyName, findCopies, isCopy, newer, present, type Copy, type Duplicate } from "./copies";
 import { change, compare, policyAllows, type Change } from "./version";
 import type { Candidate, Check, Ctx, Item, Plan, Step } from "./types";
 import { provider, providers } from "../providers";
 import { noNetwork, sandboxed } from "./sandbox";
 import { setProviderSettings } from "../providers/shared";
+import { installedApps } from "../providers/sparkle";
 import { gitPrecheck } from "../providers/git";
 import { recipeHash } from "../providers/custom";
 
@@ -17,7 +19,7 @@ import { recipeHash } from "../providers/custom";
 export type By = "you" | "agent" | "schedule" | "auto";
 /** Started by the person, directly or through an agent: interactive, never unattended. */
 export const interactive = (by: By) => by === "you" || by === "agent";
-export type JobType = "scan" | "check" | "update" | "rollback";
+export type JobType = "scan" | "check" | "update" | "rollback" | "remove";
 export type LogLine = { text: string; at?: number; tone?: Tone };
 export type Job = {
 	id: string;
@@ -137,6 +139,8 @@ export class Engine {
 	audit: AuditEntry[];
 	/** What the person should know since this start, such as a damaged file. */
 	notices: string[] = [];
+	/** Tools installed more than once; looked up again after every run. */
+	copies: Duplicate[] = [];
 	private running: Running[];
 	private seq = 0;
 	private timer?: ReturnType<typeof setInterval>;
@@ -167,6 +171,7 @@ export class Engine {
 		this.quiescing = mode === "probe";
 		if (this.quiescing) return;
 		this.reportDamage();
+		this.findCopies();
 		this.resumeInterrupted();
 		this.timer = setInterval(() => this.tick(), 30_000);
 		this.initialTick = setTimeout(() => this.tick(), 3000);
@@ -302,6 +307,72 @@ export class Engine {
 	/** Other items that are the same thing from another installer. */
 	siblings = (it: Item | Candidate) => this.items.filter((o) => o.identity === it.identity && o.id !== it.id);
 
+	// ── copies of the same tool ───────────────────────────────────────────
+	private findCopies() {
+		try {
+			this.copies = findCopies();
+		} catch (err) {
+			console.error("upkeep: can't look for tools installed twice:", err);
+		}
+	}
+
+	/** A tool's copies, with the versions only their items know. */
+	withVersions = (d: Duplicate) => d.copies.map((c): Copy => ({ ...c, version: c.version ?? this.items.find((i) => isCopy(c, i))?.state.installed ?? this.discovered?.candidates.find((x) => isCopy(c, x))?.installed }));
+
+	/** This item among the copies of its tool, when there are several. The first copy runs. */
+	copiesOf(it: Item | Candidate): { mine: Copy; others: Copy[]; all: Copy[]; commands: string[]; first: boolean } | null {
+		for (const d of this.copies) {
+			const i = d.copies.findIndex((c) => isCopy(c, it));
+			if (i < 0) continue;
+			const all = this.withVersions(d);
+			return { mine: all[i], others: all.filter((_, n) => n !== i), all, commands: d.commands, first: i === 0 };
+		}
+		return null;
+	}
+
+	/** What removing this copy would move to the Trash, and the copy that takes over. Null unless
+	 * a package manager's copy, no older than this one, has every one of its commands. */
+	removal(it: Item): { files: string[]; step: Step; keep: Copy; commands: string[] } | null {
+		const r = provider(it.provider)?.removal?.(it);
+		const c = r?.files.length ? this.copiesOf(it) : null;
+		if (!r || !c || r.files.some((f) => !c.commands.includes(basename(f)))) return null;
+		const keep = c.others.find((o) => o.manager && o.version && !newer(c.mine, o));
+		return keep && c.mine.version ? { ...r, keep, commands: r.files.map((f) => basename(f)) } : null;
+	}
+
+	/** Move a spare copy to the Trash. Only for the person, who saw the files; nothing else calls it. */
+	private async runRemove(j: Job, it: Item) {
+		if (j.by !== "you") throw new Error("Only you can remove a copy");
+		const ctx = this.ctx(j);
+		this.findCopies();
+		const r = this.removal(it);
+		if (!r) throw new Error("Nothing was removed: no other copy can take over any more");
+		const other = this.active().find((x) => x !== j && x.type !== "check" && x.itemId && (this.item(x.itemId)?.identity === it.identity || x.type === "remove"));
+		if (other) throw new Error(`Nothing was removed: wait for “${other.title}” to finish`);
+		// The copy that stays must work, in every command, before anything moves.
+		for (const c of r.commands) {
+			const path = join(dirname(r.keep.path), c);
+			const v = await askVersion(path, ctx).catch((e) => {
+				throw new Error(`Nothing was removed: ${tilde(path)} doesn't work (${(e as Error).message})`);
+			});
+			if (compare(v, it.state.installed!) < 0) throw new Error(`Nothing was removed: ${tilde(path)} is at ${v}, older than this copy`);
+			this.log(j, `${tilde(path)} works: ${v}`, "success");
+		}
+		const files = r.files.map(tilde).join(" and ");
+		await this.step(j, ctx, r.step, it);
+		const left = r.files.filter(present);
+		if (left.length) throw new Error(`${left.map(tilde).join(" and ")} ${left.length === 1 ? "is" : "are"} still there. Anything already moved is in the Trash`);
+		// Its row and its place in the last scan go; the software that stays keeps its own.
+		this.items = this.items.filter((i) => i !== it);
+		if (this.discovered) this.store.saveDiscovered((this.discovered = { ...this.discovered, candidates: this.discovered.candidates.filter((x) => x.id !== it.id) }));
+		this.save();
+		this.findCopies();
+		const watched = this.items.some((i) => isCopy(r.keep, i));
+		j.result = `Moved ${files} to the Trash. ${r.commands[0]} is now ${copyName(r.keep)}${watched ? "" : "; watch it in Discover to keep it updated"}`;
+		j.tone = "success";
+		this.record({ event: "removed", item: it.id, name: it.name, text: j.result, tone: "success", job: j.id, by: j.by, detail: { files: r.files.join("\n"), kept: r.keep.path } });
+	}
+
 	// ── items ─────────────────────────────────────────────────────────────
 	/** Starts watching; checks the new items in one run (recipes only once reviewed). */
 	add(cands: Candidate[], extra: Partial<Item> = {}, by: By = "you"): Item[] {
@@ -368,7 +439,7 @@ export class Engine {
 		if (it && this.jobs.some((j) => j.itemId === it.id && j.type === type && (j.state === "queued" || j.state === "running"))) return null;
 		const p = it ? provider(it.provider) : undefined;
 		const id = `${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${type}-${++this.seq}`;
-		const verb = { scan: "Scan this Mac", check: "Check", update: "Update", rollback: "Roll back" }[type];
+		const verb = { scan: "Scan this Mac", check: "Check", update: "Update", rollback: "Roll back", remove: "Remove a copy of" }[type];
 		const title = it ? `${verb} ${it.name}` : verb;
 		const r = run ?? this.startRun(type, title, by, surface);
 		const job: Job = { id, type, itemId: it?.id, title, by, state: "queued", queuedAt: Date.now(), lines: [], group: type === "scan" ? "scan" : p?.lock ? p.lock : p?.serial ? p.id : (it?.id ?? id), target, abort: new AbortController(), run: r.id };
@@ -449,6 +520,7 @@ export class Engine {
 		const jobs = this.jobsOf(r);
 		if (jobs.some((j) => j.state === "queued" || j.state === "running")) return;
 		r.endedAt = Date.now();
+		this.findCopies();
 		r.summary = summarize(r, jobs, this);
 		// Runs of several jobs record a summary; so does a run with quiet checks, which record
 		// nothing else.
@@ -461,7 +533,7 @@ export class Engine {
 
 	/** What providers get: commands and fetches, logged to the job. */
 	private ctx(j: Job, extraEnv: Record<string, string | undefined> = {}): Ctx {
-		const verbose = j.type === "update" || j.type === "rollback";
+		const verbose = j.type !== "check" && j.type !== "scan";
 		const env = baseEnv(extraEnv);
 		const c: Ctx = {
 			signal: j.abort.signal,
@@ -497,6 +569,7 @@ export class Engine {
 				if (j.resume) await this.runResume(j, it);
 				else if (j.type === "check") await this.runCheck(j, it);
 				else if (j.type === "update") await this.runUpdate(j, it);
+				else if (j.type === "remove") await this.runRemove(j, it);
 				else await this.runRollback(j, it);
 			}
 		} catch (e) {
@@ -508,7 +581,7 @@ export class Engine {
 			// Checks record their own failures; updates, rollbacks and scans are recorded here.
 			if (j.type !== "check") {
 				const it = j.itemId ? this.item(j.itemId) : undefined;
-				this.record({ event: cancelled ? "cancelled" : j.type === "scan" ? "scan" : j.type, item: it?.id, name: it?.name, text: cancelled ? `${j.title}: cancelled` : `${j.title} failed: ${msg}`, tone: cancelled ? "muted" : "danger", job: j.id, by: j.by });
+				this.record({ event: cancelled ? "cancelled" : j.type === "remove" ? "removed" : j.type, item: it?.id, name: it?.name, text: cancelled ? `${j.title}: cancelled` : `${j.title} failed: ${msg}`, tone: cancelled ? "muted" : "danger", job: j.id, by: j.by });
 				// Stopped partway: look at what's installed now, quietly.
 				const again = ran && it && !it.state.needsAuth ? this.enqueue("check", it, "schedule") : null;
 				if (again) again.recheck = true;
@@ -536,7 +609,8 @@ export class Engine {
 			}),
 		);
 		const diff = scanDiff(this.discovered, candidates, errors, this.items);
-		this.discovered = { at: Date.now(), candidates, errors, diff };
+		const apps = await installedApps(ctx).then(appCopies, (e) => (this.log(j, `Apps installed twice: ${(e as Error).message}`, "danger"), []));
+		this.discovered = { at: Date.now(), candidates, errors, diff, apps };
 		this.store.saveDiscovered(this.discovered);
 		const run = this.runOf(j);
 		if (run) run.diff = diff;

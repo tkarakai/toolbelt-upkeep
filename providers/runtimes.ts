@@ -1,8 +1,8 @@
 // Runtimes and tools that update themselves or through their own manager: Node (nvm), Bun,
 // Deno, uv, Rust (rustup), Go and Claude Code. Each is found at its own install location, so a
 // Homebrew copy of the same tool shows up separately (under Homebrew).
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { home, tilde } from "../lib/exec";
 import { endOfLife, githubNotes, latestRelease } from "../lib/notes";
 import { nvmDefault, nvmDir, nvmVersions } from "../lib/nvm";
@@ -13,7 +13,7 @@ import { useGh } from "./shared";
 const first = (paths: string[]) => paths.find((p) => existsSync(p));
 
 /** A tool that updates itself and publishes GitHub releases. */
-function selfUpdating(o: { id: string; name: string; paths: string[]; versionArgs: string[]; repo: string; tagPrefix?: string; update: string[]; eol?: string; note?: string; refusal?: { probe: string[]; refuses: (text: string) => boolean; reason: string } }): Provider {
+function selfUpdating(o: { id: string; name: string; paths: string[]; versionArgs: string[]; repo: string; tagPrefix?: string; update: string[]; eol?: string; note?: string; refusal?: { probe: string[]; refuses: (text: string) => boolean; reason: string }; removal?: Provider["removal"] }): Provider {
 	const bin = () => first(o.paths);
 	const candidate = (path: string, installed?: string): Candidate => ({
 		id: `${o.id}:${path}`,
@@ -30,6 +30,7 @@ function selfUpdating(o: { id: string; name: string; paths: string[]; versionArg
 	return {
 		id: o.id,
 		label: o.name,
+		removal: o.removal,
 		available: async () => !!bin(),
 		async discover(ctx) {
 			const b = bin()!;
@@ -56,7 +57,19 @@ export const bunProvider = selfUpdating({ id: "bun", name: "Bun", paths: [join(h
 export const denoProvider = selfUpdating({ id: "deno", name: "Deno", paths: [join(home, ".deno/bin/deno")], versionArgs: ["--version"], repo: "denoland/deno", update: ["upgrade"], note: "standalone install" });
 /** What uv says when its own installer didn't put it there: `uv self update` then never works. */
 export const uvCantSelfUpdate = (text: string) => /self-update is only available for uv binaries installed via/i.test(text);
-export const uvProvider = selfUpdating({ id: "uv", name: "uv", paths: [join(home, ".local/bin/uv"), join(home, ".cargo/bin/uv")], versionArgs: ["self", "version"], repo: "astral-sh/uv", update: ["self", "update"], note: "standalone install", refusal: { probe: ["self", "update", "--dry-run"], refuses: uvCantSelfUpdate, reason: "Can't update itself: uv's own installer didn't put this copy there. Reinstall it with that installer, or remove it if you use another uv" } });
+const TRASH = "/usr/bin/trash"; // macOS 15 and newer
+/** This copy's files, when it's just those: put in ~/.local/bin by hand or an installer, not links
+ * into a package manager's folder. uv's Pythons, tools and cache live elsewhere and are shared. */
+export function uvFiles(bin: string, folder = join(home, ".local/bin")): string[] {
+	if (dirname(bin) !== folder) return [];
+	const files = ["uv", "uvx"].map((n) => join(folder, n)).filter((f) => existsSync(f));
+	return files.includes(bin) && files.every((f) => lstatSync(f).isFile()) ? files : [];
+}
+const uvRemoval: Provider["removal"] = (item) => {
+	const files = existsSync(TRASH) ? uvFiles(item.data.bin) : [];
+	return files.length ? { files, step: { argv: [TRASH, ...files], label: `Move ${files.map(tilde).join(" and ")} to the Trash`, timeoutMs: 60_000 } } : null;
+};
+export const uvProvider = selfUpdating({ id: "uv", removal: uvRemoval, name: "uv", paths: [join(home, ".local/bin/uv"), join(home, ".cargo/bin/uv")], versionArgs: ["self", "version"], repo: "astral-sh/uv", update: ["self", "update"], note: "standalone install", refusal: { probe: ["self", "update", "--dry-run"], refuses: uvCantSelfUpdate, reason: "Can't update itself: uv's own installer didn't put this copy there. Reinstall it with that installer, or remove it if you use another uv" } });
 
 // ── Claude Code: npm registry for versions, its changelog for notes ──────
 export const claudeProvider: Provider = {

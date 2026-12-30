@@ -249,6 +249,21 @@ export function createUpkeep(dir: string) {
 			case "rollback":
 				if (!it) return false;
 				return startedJob(engine.enqueue("rollback", it, by, undefined, undefined, surface));
+			// A spare copy of a tool: shown first, then moved to the Trash. The person's only.
+			case "copies":
+				open({ surface, kind: "copies" });
+				return;
+			case "remove-copy":
+				if (!it || event.origin !== "person") return false;
+				open({ surface, kind: "remove-copy", itemId: it.id });
+				return;
+			case "remove-copy-now": {
+				if (dialog?.kind !== "remove-copy" || event.origin !== "person") return false;
+				const spare = engine.item(dialog.itemId);
+				close();
+				if (!spare) throw new Error("That item isn't watched any more");
+				return startedJob(engine.enqueue("remove", spare, by, undefined, undefined, surface));
+			}
 			// Stop watching: recorded with the item's settings, so the person can watch it again as it was.
 			case "remove":
 				if (!it) return false;
