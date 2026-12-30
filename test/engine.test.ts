@@ -307,6 +307,6 @@ describe("engine flows", () => {
 		await until(() => job.state === "cancelled");
 		await Bun.sleep(5500);
 		expect(readFileSync(file, "utf8").trim()).toBe("1.0.0");
-		expect(e.audit.at(-1)).toMatchObject({ event: "cancelled" });
+		expect(e.audit.some((a) => a.event === "cancelled" && a.item === it.id)).toBe(true);
 	}, 15_000);
 });

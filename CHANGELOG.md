@@ -17,6 +17,12 @@
   of "all up to date".
 - Commands of an update you start get Upkeep's password dialog when they need one, as intended:
   it was left out of their environment.
+- A damaged list of watched items, or damaged settings, is no longer replaced by an empty one:
+  Upkeep keeps a copy, restores from it, sets the damaged file aside and says so.
+- Cancelling an update (or its time limit) stops everything it started, not just the first
+  command, and nothing else starts until it has stopped. Upkeep then looks at what's installed.
+- If Upkeep is quit or crashes during an update, it finds out at the next start how the update
+  ended, waiting for it when it's still running, and says so in Activity. It doesn't run it again.
 
 ## 0.9.1 — 2026-12-23
 - Upkeep's Settings page moves out of its tabs into ToolBelt's Settings → Plugin settings, opened by the cog in Upkeep's header, with ToolBelt 0.46.0 or newer. Older ToolBelt versions keep it as a tab.

@@ -311,6 +311,7 @@ export function monitored(engine: Engine, surface: string, view: View, dialogs: 
 				]
 			: [{ id: "scan", label: "Scan this Mac", icon: "radar", primary: true, disabled: engine.jobs.some((j) => j.type === "scan" && active(j)) }],
 		children: [
+			...engine.notices.map((text): Node => ({ type: "card", title: "Upkeep recovered from a damaged file", tone: "warning", description: text, children: [] })),
 			...visibleRuns(engine, surface, view.instance).map((r) => runCard(engine, r)),
 			{
 				type: "table",
